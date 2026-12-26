@@ -101,10 +101,10 @@
 .reader-shell[data-reading-theme="sepia"] .pdf-page-canvas {
   filter: sepia(0.32) contrast(0.95) brightness(0.97);
 }
-.reader-shell[data-reading-theme="dark"] .pdf-page-canvas {
+.reader-shell[data-reading-theme="dark"][data-invert-dark="true"] .pdf-page-canvas {
   filter: invert(0.88) hue-rotate(180deg) contrast(0.92);
 }
-.reader-shell[data-reading-theme="midnight"] .pdf-page-canvas {
+.reader-shell[data-reading-theme="midnight"][data-invert-dark="true"] .pdf-page-canvas {
   filter: invert(0.96) hue-rotate(180deg) contrast(0.95);
 }
 

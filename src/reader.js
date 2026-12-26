@@ -94,6 +94,7 @@ export class PdfReaderController {
 
     this.renderToken = 0;
     this.activeRenderTasks = new Map();
+    this.activeThumbTasks = new Map();
     this.io = null;
     this.scrollSyncTimer = null;
     this.textCache = new Map();
@@ -185,6 +186,30 @@ export class PdfReaderController {
       }
     }
     this.activeRenderTasks.clear();
+    this.cancelAllThumbRenders();
+  }
+
+  cancelAllThumbRenders() {
+    for (const task of this.activeThumbTasks.values()) {
+      try {
+        task.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeThumbTasks.clear();
+  }
+
+  cancelThumbRender(pageNum) {
+    const task = this.activeThumbTasks.get(pageNum);
+    if (task) {
+      try {
+        task.cancel();
+      } catch {
+        // ignore
+      }
+      this.activeThumbTasks.delete(pageNum);
+    }
   }
 
   disconnectObserver() {
@@ -488,9 +513,11 @@ export class PdfReaderController {
     return flat;
   }
 
-  async renderThumbnailToCanvas(pageNum, canvas) {
+  async renderThumbnailToCanvas(pageNum, canvas, isStillActive = null) {
     if (!this.pdfDoc) return;
+    this.cancelThumbRender(pageNum);
     const page = await this.pdfDoc.getPage(pageNum);
+    if (isStillActive && !isStillActive()) return;
     const baseVp = page.getViewport({ scale: 1 });
     const scale = Math.min(180 / baseVp.width, 1);
     const vp = page.getViewport({ scale });
@@ -499,7 +526,21 @@ export class PdfReaderController {
     const ctx = canvas.getContext("2d", { alpha: false });
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const task = page.render({ canvasContext: ctx, viewport: vp });
+    this.activeThumbTasks.set(pageNum, task);
+    try {
+      await task.promise;
+    } catch (err) {
+      if (err?.name !== "RenderingCancelledException") throw err;
+    } finally {
+      if (this.activeThumbTasks.get(pageNum) === task) {
+        this.activeThumbTasks.delete(pageNum);
+      }
+    }
+    if (isStillActive && !isStillActive()) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 
   async searchText(query, maxHits = 80, isCancelled = null) {

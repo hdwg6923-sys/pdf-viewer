@@ -96,8 +96,11 @@ export function openBulkEditModal({
     mode: "encrypt", // encrypt | decrypt
     currentPassword: "",
     userPassword: "",
+    userPasswordConfirm: "",
     sameOwnerPassword: true,
     ownerPassword: "",
+    ownerPasswordConfirm: "",
+    showPasswords: false,
     keyLength: "256",
     print: "full",
     extract: true,
@@ -156,6 +159,7 @@ export function openBulkEditModal({
   function render() {
     if (busy) return;
     const encryptedCount = docs.filter((d) => d.encrypted).length;
+    const pwType = secState.showPasswords ? "text" : "password";
 
     bodyEl.innerHTML = `
       <div class="segmented" style="width:100%;">
@@ -303,7 +307,7 @@ export function openBulkEditModal({
                 ? `
               <div class="ios-row vertical">
                 <label class="ios-row-label" for="bs-cur-pw">現在の共通パスワード${secState.mode === "decrypt" ? "（必須）" : "（保護中のPDFがある場合）"}</label>
-                <input id="bs-cur-pw" class="ios-input" type="password" autocomplete="off"
+                <input id="bs-cur-pw" class="ios-input" type="${pwType}" autocomplete="off"
                   placeholder="保護中のPDFを解除・変更するための現在のパスワード" value="${escapeHtml(secState.currentPassword)}" />
               </div>`
                 : ""
@@ -317,10 +321,22 @@ export function openBulkEditModal({
           <div class="ios-group">
             <div class="ios-group-title">新しいパスワード・権限設定</div>
             <div class="ios-group-card">
+              <div class="ios-row">
+                <div class="ios-row-label">入力中のパスワードを表示する</div>
+                <label class="ios-switch">
+                  <input id="bs-show-pw" type="checkbox" ${secState.showPasswords ? "checked" : ""} />
+                  <span class="ios-switch-slider"></span>
+                </label>
+              </div>
               <div class="ios-row vertical">
                 <label class="ios-row-label" for="bs-user-pw">閲覧パスワード（PDFを開く際に必要）</label>
-                <input id="bs-user-pw" class="ios-input" type="password" autocomplete="new-password"
+                <input id="bs-user-pw" class="ios-input" type="${pwType}" autocomplete="new-password"
                   placeholder="空欄にするとパスワードなしで閲覧可能（権限のみ制限）" value="${escapeHtml(secState.userPassword)}" />
+              </div>
+              <div class="ios-row vertical">
+                <label class="ios-row-label" for="bs-user-pw-confirm">閲覧パスワード（確認用・再入力）</label>
+                <input id="bs-user-pw-confirm" class="ios-input" type="${pwType}" autocomplete="new-password"
+                  placeholder="誤入力防止のためもう一度入力" value="${escapeHtml(secState.userPasswordConfirm)}" />
               </div>
               <div class="ios-row">
                 <div>
@@ -337,8 +353,13 @@ export function openBulkEditModal({
                   ? `
                 <div class="ios-row vertical">
                   <label class="ios-row-label" for="bs-owner-pw">権限パスワード（設定変更・解除用）</label>
-                  <input id="bs-owner-pw" class="ios-input" type="password" autocomplete="new-password"
+                  <input id="bs-owner-pw" class="ios-input" type="${pwType}" autocomplete="new-password"
                     placeholder="権限管理用パスワードを入力" value="${escapeHtml(secState.ownerPassword)}" />
+                </div>
+                <div class="ios-row vertical">
+                  <label class="ios-row-label" for="bs-owner-pw-confirm">権限パスワード（確認用・再入力）</label>
+                  <input id="bs-owner-pw-confirm" class="ios-input" type="${pwType}" autocomplete="new-password"
+                    placeholder="誤入力防止のためもう一度入力" value="${escapeHtml(secState.ownerPasswordConfirm)}" />
                 </div>`
                   : ""
               }
@@ -348,6 +369,9 @@ export function openBulkEditModal({
                   <option value="256" ${secState.keyLength === "256" ? "selected" : ""}>AES-256（推奨）</option>
                   <option value="128" ${secState.keyLength === "128" ? "selected" : ""}>AES-128（互換重視）</option>
                 </select>
+              </div>
+              <div id="bs-aes128-warn" class="ios-row ${secState.keyLength === "128" && /[^\x20-\x7E]/.test(secState.userPassword + (secState.sameOwnerPassword ? "" : secState.ownerPassword)) ? "" : "hidden"}" style="background:var(--warning-soft);font-size:12.5px;">
+                <span>AES-128 は日本語など非ASCII文字のパスワードで他アプリと互換性が出ない場合があります。AES-256 の利用をおすすめします。</span>
               </div>
               <div class="ios-row">
                 <div class="ios-row-label">印刷の許可</div>
@@ -475,10 +499,32 @@ export function openBulkEditModal({
           secState.currentPassword = e.target.value;
         });
       }
+      const updateBulkAesWarn = () => {
+        const warnEl = bodyEl.querySelector("#bs-aes128-warn");
+        if (!warnEl) return;
+        const hasNonAscii = /[^\x20-\x7E]/.test(
+          (secState.userPassword || "") + (secState.sameOwnerPassword ? "" : secState.ownerPassword || "")
+        );
+        warnEl.classList.toggle("hidden", !(secState.keyLength === "128" && hasNonAscii));
+      };
+      const showPw = bodyEl.querySelector("#bs-show-pw");
+      if (showPw) {
+        showPw.addEventListener("change", (e) => {
+          secState.showPasswords = e.target.checked;
+          render();
+        });
+      }
       const uPw = bodyEl.querySelector("#bs-user-pw");
       if (uPw) {
         uPw.addEventListener("input", (e) => {
           secState.userPassword = e.target.value;
+          updateBulkAesWarn();
+        });
+      }
+      const uPwC = bodyEl.querySelector("#bs-user-pw-confirm");
+      if (uPwC) {
+        uPwC.addEventListener("input", (e) => {
+          secState.userPasswordConfirm = e.target.value;
         });
       }
       const sameOwner = bodyEl.querySelector("#bs-same-owner");
@@ -492,10 +538,22 @@ export function openBulkEditModal({
       if (oPw) {
         oPw.addEventListener("input", (e) => {
           secState.ownerPassword = e.target.value;
+          updateBulkAesWarn();
+        });
+      }
+      const oPwC = bodyEl.querySelector("#bs-owner-pw-confirm");
+      if (oPwC) {
+        oPwC.addEventListener("input", (e) => {
+          secState.ownerPasswordConfirm = e.target.value;
         });
       }
       const keyLen = bodyEl.querySelector("#bs-keylen");
-      if (keyLen) keyLen.addEventListener("change", (e) => (secState.keyLength = e.target.value));
+      if (keyLen) {
+        keyLen.addEventListener("change", (e) => {
+          secState.keyLength = e.target.value;
+          updateBulkAesWarn();
+        });
+      }
       const printSel = bodyEl.querySelector("#bs-print");
       if (printSel) printSel.addEventListener("change", (e) => (secState.print = e.target.value));
       const extCb = bodyEl.querySelector("#bs-extract");
@@ -605,6 +663,16 @@ export function openBulkEditModal({
         : secState.ownerPassword;
       if (!secState.userPassword && !effectiveOwner) {
         errorMsg = "閲覧パスワードまたは権限パスワードを入力してください。";
+        render();
+        return;
+      }
+      if (secState.userPassword && secState.userPassword !== secState.userPasswordConfirm) {
+        errorMsg = "閲覧パスワードと確認用パスワードが一致しません。";
+        render();
+        return;
+      }
+      if (!secState.sameOwnerPassword && secState.ownerPassword !== secState.ownerPasswordConfirm) {
+        errorMsg = "権限パスワードと確認用パスワードが一致しません。";
         render();
         return;
       }

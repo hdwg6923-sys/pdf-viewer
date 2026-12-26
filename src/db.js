@@ -125,16 +125,36 @@ export async function updateDocumentMeta(id, patch, { touchUpdatedAt = true } = 
 }
 
 export async function replaceDocumentBytes(id, bytes, metaPatch = {}) {
-  const existing = await getDocumentMeta(id);
-  if (!existing) throw new Error("Document not found");
+  const db = await openDB();
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const updated = {
-    ...existing,
-    ...metaPatch,
-    size: data.byteLength,
-    updatedAt: Date.now(),
-  };
-  return saveDocument(updated, data);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_META, STORE_BLOBS], "readwrite");
+    const metaStore = tx.objectStore(STORE_META);
+    const blobStore = tx.objectStore(STORE_BLOBS);
+    const getReq = metaStore.get(id);
+    let updated = null;
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (!existing) {
+        tx.abort();
+        return;
+      }
+      updated = {
+        ...existing,
+        ...metaPatch,
+        size: data.byteLength,
+        updatedAt: Date.now(),
+      };
+      metaStore.put(updated);
+      blobStore.put({ id, bytes: data });
+    };
+    tx.oncomplete = () => {
+      if (!updated) reject(new Error("Document not found"));
+      else resolve(updated);
+    };
+    tx.onerror = () => reject(wrapStorageError(tx.error));
+    tx.onabort = () => reject(wrapStorageError(tx.error || new Error("Document not found")));
+  });
 }
 
 export async function deleteDocument(id) {

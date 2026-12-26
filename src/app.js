@@ -26,7 +26,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -70,6 +70,7 @@ const state = {
   prefs: {
     uiTheme: savedPrefs.uiTheme || "light",
     readingTheme: savedPrefs.readingTheme || "light",
+    invertDarkPages: savedPrefs.invertDarkPages === true,
     layout: savedPrefs.layout || "single",
     direction: savedPrefs.direction || "ltr",
     coverSeparate: savedPrefs.coverSeparate !== false,
@@ -225,6 +226,7 @@ function applyUiTheme() {
 
 function applyReadingAppearance() {
   els.readerShell.dataset.readingTheme = state.prefs.readingTheme;
+  els.readerShell.dataset.invertDark = state.prefs.invertDarkPages ? "true" : "false";
   const dim = Math.max(0, Math.min(0.65, (100 - state.prefs.brightness) / 100));
   els.brightnessOverlay.style.opacity = String(dim);
   els.scrubberRange.classList.toggle("rtl", state.prefs.direction === "rtl");
@@ -1307,8 +1309,8 @@ function renderResumeTabsBar() {
 
   els.resumeTabsBar.querySelectorAll("[data-resume-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      switchToTab(btn.dataset.resumeTab);
       showReaderView();
+      switchToTab(btn.dataset.resumeTab);
     });
   });
 }
@@ -2152,8 +2154,8 @@ async function openDocumentInReader(docId, initialPassword = "") {
   if (openingDocIds.has(docId)) return;
   const existing = state.tabs.find((t) => t.docId === docId);
   if (existing) {
-    await switchToTab(docId);
     showReaderView();
+    await switchToTab(docId);
     return;
   }
 
@@ -2211,8 +2213,8 @@ async function openDocumentInReader(docId, initialPassword = "") {
       outline: null,
     };
     state.tabs.push(tab);
-    await switchToTab(docId);
     showReaderView();
+    await switchToTab(docId);
   } finally {
     openingDocIds.delete(docId);
   }
@@ -2424,6 +2426,7 @@ function closeInspector() {
   els.inspectorBackdrop.classList.add("hidden");
   els.inspectorDrawer.classList.remove("open");
   els.btnToggleInspector.classList.remove("active");
+  readerController?.cancelAllThumbRenders();
   if (thumbObserver) {
     thumbObserver.disconnect();
     thumbObserver = null;
@@ -2434,6 +2437,7 @@ async function renderInspectorBody() {
   const tab = getActiveTab();
   if (!tab) return;
 
+  readerController?.cancelAllThumbRenders();
   if (thumbObserver) {
     thumbObserver.disconnect();
     thumbObserver = null;
@@ -2469,16 +2473,30 @@ async function renderInspectorBody() {
     thumbObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
           const el = entry.target;
-          if (el.dataset.rendered === "1") continue;
-          el.dataset.rendered = "1";
           const pageNum = Number(el.dataset.thumbPage);
           const canvas = el.querySelector("canvas");
-          readerController.renderThumbnailToCanvas(pageNum, canvas).catch(() => {});
+          if (entry.isIntersecting) {
+            if (el.dataset.rendered === "1") continue;
+            el.dataset.rendered = "1";
+            readerController
+              .renderThumbnailToCanvas(
+                pageNum,
+                canvas,
+                () => state.inspectorOpen && el.dataset.rendered === "1"
+              )
+              .catch(() => {});
+          } else if (el.dataset.rendered === "1") {
+            readerController.cancelThumbRender(pageNum);
+            if (canvas) {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+            el.dataset.rendered = "0";
+          }
         }
       },
-      { root: els.inspectorBody, rootMargin: "200px 0px" }
+      { root: els.inspectorBody, rootMargin: "250px 0px" }
     );
 
     grid.querySelectorAll(".thumb-item").forEach((el) => thumbObserver.observe(el));
@@ -2671,6 +2689,18 @@ function renderDisplayPopover() {
           )
           .join("")}
       </div>
+      ${
+        p.readingTheme === "dark" || p.readingTheme === "midnight"
+          ? `
+        <div class="toggle-row" style="margin-top:4px;">
+          <span>ページの色を反転（文章向け）</span>
+          <label class="ios-switch">
+            <input id="pop-invert-dark" type="checkbox" ${p.invertDarkPages ? "checked" : ""} />
+            <span class="ios-switch-slider"></span>
+          </label>
+        </div>`
+          : ""
+      }
     </div>
 
     <div class="popover-section">
@@ -2726,6 +2756,14 @@ function renderDisplayPopover() {
     });
   });
 
+  const invCb = els.displayPopover.querySelector("#pop-invert-dark");
+  if (invCb) {
+    invCb.addEventListener("change", (e) => {
+      savePrefs({ invertDarkPages: e.target.checked });
+      applyReadingAppearance();
+    });
+  }
+
   els.displayPopover.querySelector("#pop-brightness").addEventListener("input", (e) => {
     const val = Number(e.target.value);
     savePrefs({ brightness: val });
@@ -2754,6 +2792,7 @@ function adjustZoom(delta) {
   if (!tab) return;
   tab.zoom = Math.max(0.5, Math.min(3.0, Number((tab.zoom + delta).toFixed(2))));
   readerController.updateSettings({ zoom: tab.zoom });
+  if (state.activePopover === "display") renderDisplayPopover();
 }
 
 function renderSearchPopover() {
@@ -3056,6 +3095,7 @@ function setupReaderInteractions() {
       e.preventDefault();
       state.chromeHidden = false;
       els.readerShell.classList.remove("chrome-hidden");
+      syncTopEdgeColor();
       togglePopover("search");
     } else if (e.key === "+" || e.key === "=") {
       adjustZoom(0.15);
@@ -3189,6 +3229,19 @@ function bindEvents() {
     openAboutModal();
   });
 
+  // Prevent browser from navigating away if a PDF is accidentally dropped outside #library-content
+  window.addEventListener("dragover", (e) => {
+    if (!draggedDocId) e.preventDefault();
+  });
+  window.addEventListener("drop", (e) => {
+    if (!draggedDocId && !e.target.closest("#library-content")) {
+      e.preventDefault();
+      if (state.view === "library") {
+        importFromDropEvent(e.dataTransfer);
+      }
+    }
+  });
+
   // Drag & drop PDFs or Folders anywhere on Library view (depth counter avoids child flicker)
   let dragDepth = 0;
   els.libraryContent.addEventListener("dragenter", (e) => {
@@ -3299,8 +3352,10 @@ async function init() {
       updateReaderControlsUI();
       schedulePageSave(tab.docId, page, numPages);
     },
-    onZoomChange: (scale) => {
-      els.zoomIndicator.textContent = `${Math.round(scale * 100)}%`;
+    onZoomChange: () => {
+      const tab = getActiveTab();
+      const pct = Math.round(((tab && tab.zoom) || 1) * 100);
+      els.zoomIndicator.textContent = `${pct}%`;
     },
   });
 
