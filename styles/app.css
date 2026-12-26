@@ -330,13 +330,21 @@ button:disabled {
 
 .library-sidebar {
   width: 256px;
+  height: 100%;
   flex-shrink: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  padding: calc(16px + var(--safe-top)) 14px calc(16px + var(--safe-bottom)) calc(14px + var(--safe-left));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(16px + var(--safe-top)) 14px calc(24px + var(--safe-bottom)) calc(14px + var(--safe-left));
   gap: 18px;
+}
+
+.library-sidebar > * {
+  flex-shrink: 0;
 }
 
 .brand-header {
