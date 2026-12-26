@@ -108,6 +108,20 @@
   filter: invert(0.96) hue-rotate(180deg) contrast(0.95);
 }
 
+/* Suppress iPadOS 26+ standalone PWA Liquid Glass progressive top blur */
+.ios-blur-fix {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 12px;
+  z-index: 2147483647;
+  pointer-events: none;
+  background-color: var(--bg-toolbar);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
 /* Reset & Base */
 *,
 *::before,

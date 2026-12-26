@@ -26,7 +26,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.4.2";
+const APP_VERSION = "1.4.3";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -154,6 +154,7 @@ const els = {
   searchPopover: $("search-popover"),
   toastContainer: $("toast-container"),
   metaThemeColor: $("meta-theme-color"),
+  iosBlurFix: $("ios-blur-fix"),
 };
 
 let readerController = null;
@@ -189,12 +190,25 @@ function formatDate(ts) {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
 }
 
+function syncTopEdgeColor() {
+  if (!els.iosBlurFix) return;
+  let color = state.prefs.uiTheme === "dark" ? "#1C1C1E" : "#F9F9FB";
+  if (state.view === "reader" && state.chromeHidden) {
+    const themeColors = {
+      light: "#E5E5EA",
+      sepia: "#E7DCC8",
+      dark: "#1C1C1E",
+      midnight: "#000000",
+    };
+    color = themeColors[state.prefs.readingTheme] || "#E5E5EA";
+  }
+  els.iosBlurFix.style.backgroundColor = color;
+  els.metaThemeColor.setAttribute("content", color);
+}
+
 function applyUiTheme() {
   document.documentElement.dataset.uiTheme = state.prefs.uiTheme;
-  els.metaThemeColor.setAttribute(
-    "content",
-    state.prefs.uiTheme === "dark" ? "#1C1C1E" : "#F2F2F7"
-  );
+  syncTopEdgeColor();
   els.btnToggleUiTheme.innerHTML = `
     <span class="sidebar-item-left">
       ${state.prefs.uiTheme === "dark" ? ICONS.sun : ICONS.moon}
@@ -208,6 +222,7 @@ function applyReadingAppearance() {
   const dim = Math.max(0, Math.min(0.65, (100 - state.prefs.brightness) / 100));
   els.brightnessOverlay.style.opacity = String(dim);
   els.scrubberRange.classList.toggle("rtl", state.prefs.direction === "rtl");
+  syncTopEdgeColor();
 }
 
 function getActiveTab() {
@@ -1830,6 +1845,7 @@ function showLibraryView() {
   closeInspector();
   els.readerView.classList.add("hidden");
   els.libraryView.classList.remove("hidden");
+  syncTopEdgeColor();
   refreshLibrary();
 }
 
@@ -1896,6 +1912,7 @@ async function enterFullscreen() {
   els.readerShell.classList.add("fullscreen-mode", "chrome-hidden");
   els.btnReaderFullscreen.classList.add("fs-exit-active");
   els.btnReaderFullscreen.innerHTML = `${ICONS.compress}<span>全画面終了</span>`;
+  syncTopEdgeColor();
 
   if (getActiveTab()) {
     requestAnimationFrame(() => readerController.render());
@@ -1910,6 +1927,7 @@ async function exitFullscreen({ rerender = true } = {}) {
   els.readerShell.classList.remove("fullscreen-mode", "chrome-hidden");
   els.btnReaderFullscreen.classList.remove("fs-exit-active");
   els.btnReaderFullscreen.innerHTML = ICONS.expand;
+  syncTopEdgeColor();
 
   if (rerender && getActiveTab()) {
     requestAnimationFrame(() => readerController.render());
@@ -1925,6 +1943,7 @@ function showReaderView() {
   state.view = "reader";
   els.libraryView.classList.add("hidden");
   els.readerView.classList.remove("hidden");
+  syncTopEdgeColor();
 }
 
 async function openDocumentInReader(docId) {
@@ -2682,6 +2701,7 @@ function setupReaderInteractions() {
     // Center tap toggles chrome visibility (shows toolbar with Fullscreen Exit button when needed)
     state.chromeHidden = !state.chromeHidden;
     els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
+    syncTopEdgeColor();
   });
 
   // Floating side arrows
