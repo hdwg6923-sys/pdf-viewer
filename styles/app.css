@@ -958,6 +958,30 @@ button:disabled {
   height: 16px;
 }
 
+/* Drag-to-Series Drop Target Highlight */
+.drop-target-active {
+  outline: 2.5px solid var(--accent) !important;
+  outline-offset: -2px;
+  background: var(--accent-soft) !important;
+  transform: scale(1.015);
+}
+
+/* Batch Import Progress Bar */
+.progress-bar-outer {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  overflow: hidden;
+}
+
+.progress-bar-inner {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.18s ease;
+}
+
 /* List View */
 .doc-list {
   display: flex;

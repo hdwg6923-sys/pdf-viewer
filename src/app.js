@@ -25,9 +25,11 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
+let pendingImportSeries = null;
+let draggedDocId = null;
 
 function loadPrefs() {
   try {
@@ -118,6 +120,7 @@ const els = {
   storageCount: $("storage-count"),
   storageSize: $("storage-size"),
   fileInput: $("file-input"),
+  folderInput: $("folder-input"),
 
   readerShell: $("reader-shell"),
   brightnessOverlay: $("brightness-overlay"),
@@ -366,41 +369,349 @@ function openAboutModal() {
 }
 
 /* ==========================================================================
-   LIBRARY IMPORT & MANAGEMENT
+   LIBRARY IMPORT & MANAGEMENT (Single, Multi-Select, Folder & Drag-Drop)
    ========================================================================== */
-async function importFiles(fileList) {
-  const files = Array.from(fileList || []).filter(
-    (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
-  );
-  if (!files.length) {
-    showToast("PDFファイルを選択してください", "error");
+function createImportProgressModal(total) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div class="spinner" style="width:18px;height:18px;"></div>
+          <h2>PDFをまとめて追加中...</h2>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600;">
+          <span id="imp-count">0 / ${total} 冊</span>
+          <span id="imp-pct">0%</span>
+        </div>
+        <div class="progress-bar-outer">
+          <div id="imp-bar" class="progress-bar-inner" style="width:0%;"></div>
+        </div>
+        <div id="imp-filename" style="font-size:12.5px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">準備中...</div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const countEl = backdrop.querySelector("#imp-count");
+  const pctEl = backdrop.querySelector("#imp-pct");
+  const barEl = backdrop.querySelector("#imp-bar");
+  const fileEl = backdrop.querySelector("#imp-filename");
+
+  return {
+    update(done, filename) {
+      const pct = Math.round((done / Math.max(1, total)) * 100);
+      countEl.textContent = `${done} / ${total} 冊`;
+      pctEl.textContent = `${pct}%`;
+      barEl.style.width = `${pct}%`;
+      if (filename) fileEl.textContent = filename;
+    },
+    close() {
+      backdrop.remove();
+    },
+  };
+}
+
+function deriveSeriesFromRelativePath(relPath) {
+  if (!relPath) return "";
+  const parts = relPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  // parts: ["FolderName", "file.pdf"] or ["Root", "SubFolder", "file.pdf"] -> take immediate parent folder
+  if (parts.length >= 2) {
+    return parts[parts.length - 2].trim();
+  }
+  return "";
+}
+
+async function importPdfEntries(entries, { defaultSeries = "" } = {}) {
+  const valid = entries
+    .filter((e) => e.file && (e.file.type === "application/pdf" || e.file.name.toLowerCase().endsWith(".pdf")))
+    .sort((a, b) => nameCollator.compare(a.file.name, b.file.name));
+
+  if (!valid.length) {
+    showToast("PDFファイルが見つかりませんでした", "error");
     return;
   }
 
+  const progress = valid.length >= 2 ? createImportProgressModal(valid.length) : null;
   let addedCount = 0;
+  let failedCount = 0;
   let lastDocId = null;
+  const importedSeriesSet = new Set();
 
-  for (const file of files) {
-    try {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      const extra = state.activeSeries ? { series: state.activeSeries } : {};
-      const doc = await addPdfBytesToLibrary(file.name, bytes, extra);
-      lastDocId = doc.id;
-      addedCount++;
-    } catch (err) {
-      console.error(err);
-      showToast(`「${file.name}」の読み込みに失敗しました`, "error");
+  try {
+    for (let i = 0; i < valid.length; i++) {
+      const { file, series } = valid[i];
+      if (progress) progress.update(i, file.name);
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const targetSeries = (series || defaultSeries || state.activeSeries || "").trim();
+        const extra = targetSeries ? { series: targetSeries } : {};
+        const doc = await addPdfBytesToLibrary(file.name, bytes, extra);
+        lastDocId = doc.id;
+        addedCount++;
+        if (targetSeries) importedSeriesSet.add(targetSeries);
+      } catch (err) {
+        console.error(err);
+        failedCount++;
+      }
+      if (progress) progress.update(i + 1, file.name);
     }
+  } finally {
+    if (progress) progress.close();
   }
 
   await refreshLibrary();
-  if (addedCount === 1 && lastDocId) {
+
+  if (addedCount === 1 && lastDocId && failedCount === 0 && !defaultSeries && importedSeriesSet.size === 0) {
     showToast("ライブラリに追加しました");
     openDocumentInReader(lastDocId);
-  } else if (addedCount > 1) {
-    showToast(`${addedCount} 件のPDFをライブラリに追加しました`);
+  } else if (addedCount > 0) {
+    const seriesList = [...importedSeriesSet];
+    const msg =
+      seriesList.length === 1
+        ? `${addedCount} 冊をシリーズ「${seriesList[0]}」に追加しました`
+        : `${addedCount} 冊のPDFをまとめて追加しました`;
+    showToast(failedCount ? `${msg}（${failedCount} 件失敗）` : msg);
+    if (seriesList.length === 1 && state.groupBySeries && !state.activeSeries) {
+      openSeriesView(seriesList[0]);
+    }
+  } else {
+    showToast("PDFの読み込みに失敗しました", "error");
   }
+}
+
+async function importFiles(fileList, { useFolderAsSeries = false, fixedSeries = "" } = {}) {
+  const raw = Array.from(fileList || []);
+  const entries = raw.map((file) => ({
+    file,
+    series: fixedSeries || (useFolderAsSeries ? deriveSeriesFromRelativePath(file.webkitRelativePath) : ""),
+  }));
+  await importPdfEntries(entries, { defaultSeries: fixedSeries });
+}
+
+async function readDirectoryEntryRecursive(entry, parentFolderName = "") {
+  if (entry.isFile) {
+    return new Promise((resolve) => {
+      entry.file(
+        (file) => resolve([{ file, series: parentFolderName }]),
+        () => resolve([])
+      );
+    });
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    const allEntries = [];
+    await new Promise((resolve) => {
+      const readBatch = () => {
+        reader.readEntries(
+          (batch) => {
+            if (!batch.length) return resolve();
+            allEntries.push(...batch);
+            readBatch();
+          },
+          () => resolve()
+        );
+      };
+      readBatch();
+    });
+    const results = [];
+    for (const child of allEntries) {
+      const childFiles = await readDirectoryEntryRecursive(child, entry.name);
+      results.push(...childFiles);
+    }
+    return results;
+  }
+  return [];
+}
+
+async function importFromDropEvent(dataTransfer) {
+  const items = Array.from(dataTransfer?.items || []);
+  const entries = [];
+  let usedEntryApi = false;
+
+  for (const item of items) {
+    if (typeof item.webkitGetAsEntry === "function") {
+      const entry = item.webkitGetAsEntry();
+      if (entry) {
+        usedEntryApi = true;
+        if (entry.isDirectory) {
+          const folderFiles = await readDirectoryEntryRecursive(entry, entry.name);
+          entries.push(...folderFiles);
+        } else if (entry.isFile) {
+          const single = await readDirectoryEntryRecursive(entry, "");
+          entries.push(...single);
+        }
+      }
+    }
+  }
+
+  if (usedEntryApi && entries.length) {
+    await importPdfEntries(entries);
+  } else if (dataTransfer?.files?.length) {
+    await importFiles(dataTransfer.files);
+  }
+}
+
+function openImportSheet() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const inSeriesHint = state.activeSeries
+    ? `シリーズ「${state.activeSeries}」に自動で追加されます`
+    : "複数ファイルを一度に選択してまとめて追加できます";
+
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--accent);display:inline-flex;width:20px;height:20px;">${ICONS.plus}</span>
+          <h2>PDFを追加</h2>
+        </div>
+        <button class="icon-btn subtle" id="imp-sheet-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body" style="padding:12px;">
+        <div class="ios-group-card">
+          <div class="action-menu-list">
+            <button class="action-menu-item" id="imp-opt-files">
+              <span style="width:20px;height:20px;color:var(--accent);flex-shrink:0;">${ICONS.doc}</span>
+              <div>
+                <div style="font-weight:600;">PDFファイルを選択（複数OK）</div>
+                <div style="font-size:12px;color:var(--text-tertiary);">${escapeHtml(inSeriesHint)}</div>
+              </div>
+            </button>
+            <button class="action-menu-item" id="imp-opt-folder">
+              <span style="width:20px;height:20px;color:var(--accent);flex-shrink:0;">${ICONS.folderPlus}</span>
+              <div>
+                <div style="font-weight:600;">フォルダごとまとめて追加</div>
+                <div style="font-size:12px;color:var(--text-tertiary);">フォルダ内のPDFを一括読込し、フォルダ名をシリーズに設定</div>
+              </div>
+            </button>
+            <button class="action-menu-item" id="imp-opt-series-batch">
+              <span style="width:20px;height:20px;color:var(--accent);flex-shrink:0;">${ICONS.layers}</span>
+              <div>
+                <div style="font-weight:600;">シリーズを指定してまとめて追加</div>
+                <div style="font-size:12px;color:var(--text-tertiary);">先にシリーズ名を決めてから複数PDFを一括追加</div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#imp-sheet-close").addEventListener("click", close);
+
+  backdrop.querySelector("#imp-opt-files").addEventListener("click", () => {
+    pendingImportSeries = null;
+    close();
+    els.fileInput.click();
+  });
+
+  backdrop.querySelector("#imp-opt-folder").addEventListener("click", () => {
+    pendingImportSeries = null;
+    close();
+    els.folderInput.click();
+  });
+
+  backdrop.querySelector("#imp-opt-series-batch").addEventListener("click", () => {
+    close();
+    openSeriesBeforeImportModal();
+  });
+}
+
+function openSeriesBeforeImportModal() {
+  const existingSeries = getAllSeriesList();
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--accent);display:inline-flex;width:20px;height:20px;">${ICONS.layers}</span>
+          <h2>追加先のシリーズを指定</h2>
+        </div>
+        <button class="icon-btn subtle" id="sbi-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="ios-group">
+          <div class="ios-group-title">シリーズ名</div>
+          <div class="ios-group-card">
+            <div class="ios-row vertical">
+              <input id="sbi-input" class="ios-input" type="text" placeholder="新しいシリーズ名を入力..." value="${escapeHtml(state.activeSeries || "")}" autocomplete="off" />
+            </div>
+          </div>
+        </div>
+        ${
+          existingSeries.length
+            ? `
+          <div class="ios-group">
+            <div class="ios-group-title">既存シリーズから選ぶ</div>
+            <div class="series-chip-list">
+              ${existingSeries
+                .map(
+                  (s) => `
+                <button type="button" class="series-chip" data-sbi-chip="${escapeHtml(s.name)}">
+                  <span>${escapeHtml(s.name)}</span>
+                  <span style="font-size:11.5px;color:var(--text-tertiary);">(${s.count})</span>
+                </button>
+              `
+                )
+                .join("")}
+            </div>
+          </div>`
+            : ""
+        }
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="secondary-btn" id="sbi-cancel">キャンセル</button>
+        <button type="button" class="primary-btn" id="sbi-next">PDFを選択へ進む</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const input = backdrop.querySelector("#sbi-input");
+  setTimeout(() => input.focus(), 40);
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#sbi-close").addEventListener("click", close);
+  backdrop.querySelector("#sbi-cancel").addEventListener("click", close);
+
+  backdrop.querySelectorAll("[data-sbi-chip]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      input.value = chip.dataset.sbiChip;
+      backdrop.querySelectorAll("[data-sbi-chip]").forEach((c) => {
+        c.classList.toggle("active", c.dataset.sbiChip === input.value);
+      });
+    });
+  });
+
+  const proceed = () => {
+    const name = input.value.trim();
+    if (!name) {
+      showToast("シリーズ名を入力してください", "error");
+      return;
+    }
+    pendingImportSeries = name;
+    close();
+    els.fileInput.click();
+  };
+
+  backdrop.querySelector("#sbi-next").addEventListener("click", proceed);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") proceed();
+    if (e.key === "Escape") close();
+  });
 }
 
 async function addPdfBytesToLibrary(name, bytes, extraMeta = {}) {
@@ -609,6 +920,8 @@ function renderSeriesHeaderBar() {
       <span style="font-size:12.5px;color:var(--text-tertiary);">（全 ${docs.length} 冊）</span>
     </div>
     <div class="series-header-actions">
+      <button type="button" class="pill-toggle-btn" id="btn-series-add-more">${ICONS.plus}<span>ここに追加</span></button>
+      <button type="button" class="pill-toggle-btn" id="btn-series-move-all">${ICONS.move}<span>別シリーズへ移動</span></button>
       <button type="button" class="pill-toggle-btn" id="btn-series-rename">${ICONS.edit}<span>名前変更</span></button>
       <button type="button" class="pill-toggle-btn" id="btn-series-ungroup">${ICONS.layers}<span>シリーズ解除</span></button>
       <button type="button" class="pill-toggle-btn danger" id="btn-series-delete-all">${ICONS.trash}<span>シリーズごと削除</span></button>
@@ -616,6 +929,13 @@ function renderSeriesHeaderBar() {
   `;
 
   els.seriesHeaderBar.querySelector("#btn-series-back").addEventListener("click", exitSeriesView);
+  els.seriesHeaderBar.querySelector("#btn-series-add-more").addEventListener("click", () => {
+    pendingImportSeries = seriesName;
+    els.fileInput.click();
+  });
+  els.seriesHeaderBar.querySelector("#btn-series-move-all").addEventListener("click", () => {
+    openSeriesPickerModal(docs.map((d) => d.id), seriesName);
+  });
   els.seriesHeaderBar.querySelector("#btn-series-rename").addEventListener("click", () => renameSeries(seriesName));
   els.seriesHeaderBar.querySelector("#btn-series-ungroup").addEventListener("click", () => ungroupSeries(seriesName));
   els.seriesHeaderBar.querySelector("#btn-series-delete-all").addEventListener("click", () => {
@@ -645,8 +965,8 @@ function renderSelectionActionBar() {
     </div>
     <div class="selection-action-group">
       <button type="button" class="secondary-btn" id="btn-sel-series" style="height:36px;padding:0 14px;font-size:13.5px;" ${count === 0 ? "disabled" : ""}>
-        <span style="width:16px;height:16px;display:inline-flex;">${ICONS.layers}</span>
-        <span>シリーズにまとめる</span>
+        <span style="width:16px;height:16px;display:inline-flex;">${ICONS.move}</span>
+        <span>シリーズへ移動</span>
       </button>
       <button type="button" class="primary-btn danger" id="btn-sel-delete" style="height:36px;padding:0 14px;font-size:13.5px;" ${count === 0 ? "disabled" : ""}>
         <span style="width:16px;height:16px;display:inline-flex;">${ICONS.trash}</span>
@@ -721,6 +1041,9 @@ function renderSidebar() {
       renderSelectionActionBar();
       updateLibraryToolbarControls();
     });
+    if (btn.dataset.filter === "all") {
+      attachSeriesDropTarget(btn, "");
+    }
   });
 
   // Render Series list in sidebar
@@ -743,7 +1066,9 @@ function renderSidebar() {
       .join("");
 
     els.sidebarSeriesNav.querySelectorAll("[data-sidebar-series]").forEach((btn) => {
-      btn.addEventListener("click", () => openSeriesView(btn.dataset.sidebarSeries));
+      const targetSeries = btn.dataset.sidebarSeries;
+      btn.addEventListener("click", () => openSeriesView(targetSeries));
+      attachSeriesDropTarget(btn, targetSeries);
     });
   }
 }
@@ -864,7 +1189,7 @@ function renderLibraryContent() {
     `;
     const empImp = els.libraryContent.querySelector("#empty-import-btn");
     const empSample = els.libraryContent.querySelector("#empty-sample-btn");
-    if (empImp) empImp.addEventListener("click", () => els.fileInput.click());
+    if (empImp) empImp.addEventListener("click", openImportSheet);
     if (empSample) empSample.addEventListener("click", addSampleDocument);
     return;
   }
@@ -1027,23 +1352,43 @@ function renderLibraryContent() {
     `;
   }
 
-  // Bind document card / row clicks
+  // Bind document card / row clicks & drag-to-series
   els.libraryContent.querySelectorAll("[data-doc-id]").forEach((card) => {
+    const docId = card.dataset.docId;
     card.addEventListener("click", (e) => {
       if (e.target.closest("[data-doc-menu]")) return;
       if (state.selectionMode) {
-        toggleDocSelection(card.dataset.docId);
+        toggleDocSelection(docId);
       } else {
-        openDocumentInReader(card.dataset.docId);
+        openDocumentInReader(docId);
       }
     });
+
+    if (!state.selectionMode) {
+      card.setAttribute("draggable", "true");
+      card.addEventListener("dragstart", (e) => {
+        draggedDocId = docId;
+        e.dataTransfer.effectAllowed = "move";
+        try {
+          e.dataTransfer.setData("text/x-pdfviewer-doc", docId);
+        } catch {
+          // ignore
+        }
+      });
+      card.addEventListener("dragend", () => {
+        draggedDocId = null;
+        document.querySelectorAll(".drop-target-active").forEach((el) => {
+          el.classList.remove("drop-target-active");
+        });
+      });
+    }
   });
 
-  // Bind series card / row clicks
+  // Bind series card / row clicks & accept dragged PDF drops
   els.libraryContent.querySelectorAll("[data-series-open]").forEach((card) => {
+    const seriesName = card.dataset.seriesOpen;
     card.addEventListener("click", (e) => {
       if (e.target.closest("[data-series-menu]")) return;
-      const seriesName = card.dataset.seriesOpen;
       if (state.selectionMode) {
         const groupDocs = state.documents.filter((d) => (d.series || "").trim() === seriesName);
         const allSelected = groupDocs.every((d) => state.selectedIds.has(d.id));
@@ -1057,6 +1402,7 @@ function renderLibraryContent() {
         openSeriesView(seriesName);
       }
     });
+    attachSeriesDropTarget(card, seriesName);
   });
 
   els.libraryContent.querySelectorAll("[data-doc-menu]").forEach((btn) => {
@@ -1077,6 +1423,44 @@ function renderLibraryContent() {
 /* ==========================================================================
    SERIES & DELETE MODALS
    ========================================================================== */
+async function moveDocumentsToSeries(docIds, seriesValue) {
+  const clean = (seriesValue || "").trim();
+  for (const id of docIds) {
+    await updateDocumentMeta(id, { series: clean });
+    const openTab = state.tabs.find((t) => t.docId === id);
+    if (openTab) openTab.meta.series = clean;
+  }
+  if (state.selectionMode) setSelectionMode(false);
+  await refreshLibrary();
+  showToast(
+    clean
+      ? `${docIds.length} 冊をシリーズ「${clean}」へ移動しました`
+      : `${docIds.length} 冊をシリーズから外しました`
+  );
+}
+
+function attachSeriesDropTarget(el, targetSeries) {
+  el.addEventListener("dragover", (e) => {
+    if (!draggedDocId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    el.classList.add("drop-target-active");
+  });
+  el.addEventListener("dragleave", () => {
+    el.classList.remove("drop-target-active");
+  });
+  el.addEventListener("drop", async (e) => {
+    if (!draggedDocId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.remove("drop-target-active");
+    const docId = draggedDocId;
+    draggedDocId = null;
+    await moveDocumentsToSeries([docId], targetSeries);
+  });
+}
+
 function openSeriesPickerModal(docIds, initialSeries = "") {
   const existingSeries = getAllSeriesList();
   let selectedName = initialSeries;
@@ -1155,20 +1539,8 @@ function openSeriesPickerModal(docIds, initialSeries = "") {
   });
 
   const applySeries = async (seriesValue) => {
-    const clean = (seriesValue || "").trim();
-    for (const id of docIds) {
-      await updateDocumentMeta(id, { series: clean });
-      const openTab = state.tabs.find((t) => t.docId === id);
-      if (openTab) openTab.meta.series = clean;
-    }
     close();
-    if (state.selectionMode) setSelectionMode(false);
-    await refreshLibrary();
-    showToast(
-      clean
-        ? `${docIds.length} 件をシリーズ「${clean}」にまとめました`
-        : `${docIds.length} 件のシリーズ設定を解除しました`
-    );
+    await moveDocumentsToSeries(docIds, seriesValue);
   };
 
   backdrop.querySelector("#sp-clear").addEventListener("click", () => applySeries(""));
@@ -1292,6 +1664,7 @@ function openSeriesActionSheet(seriesName) {
         <div class="ios-group-card">
           <div class="action-menu-list">
             <button class="action-menu-item" data-sact="open"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.layers}</span><span>シリーズを開く</span></button>
+            <button class="action-menu-item" data-sact="move"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.move}</span><span>別のシリーズへ移動・統合</span></button>
             <button class="action-menu-item" data-sact="rename"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.edit}</span><span>シリーズ名を変更</span></button>
             <button class="action-menu-item" data-sact="ungroup"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.folder}</span><span>シリーズを解除（PDFは残す）</span></button>
             <button class="action-menu-item danger" data-sact="delete"><span style="width:19px;height:19px;">${ICONS.trash}</span><span>シリーズ内の全 ${docs.length} 冊を削除</span></button>
@@ -1313,6 +1686,7 @@ function openSeriesActionSheet(seriesName) {
       const act = btn.dataset.sact;
       close();
       if (act === "open") openSeriesView(seriesName);
+      else if (act === "move") openSeriesPickerModal(docs.map((d) => d.id), seriesName);
       else if (act === "rename") renameSeries(seriesName);
       else if (act === "ungroup") ungroupSeries(seriesName);
       else if (act === "delete") {
@@ -1341,7 +1715,7 @@ function openDocActionSheet(docId) {
         <div class="ios-group-card">
           <div class="action-menu-list">
             <button class="action-menu-item" data-act="open"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.doc}</span><span>リーダーで開く</span></button>
-            <button class="action-menu-item" data-act="series"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.layers}</span><span>${doc.series ? `シリーズ変更（現在: ${escapeHtml(doc.series)}）` : "シリーズに追加"}</span></button>
+            <button class="action-menu-item" data-act="series"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.move}</span><span>${doc.series ? `別シリーズへ移動（現在: ${escapeHtml(doc.series)}）` : "シリーズへ移動"}</span></button>
             <button class="action-menu-item" data-act="security"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.shieldLock}</span><span>セキュリティ設定を変更</span></button>
             <button class="action-menu-item" data-act="favorite"><span style="width:19px;height:19px;color:var(--warning);">${doc.favorite ? ICONS.starFilled : ICONS.star}</span><span>${doc.favorite ? "お気に入りを解除" : "お気に入りに追加"}</span></button>
             <button class="action-menu-item" data-act="rename"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.edit}</span><span>名前を変更</span></button>
@@ -2351,9 +2725,15 @@ function hydrateStaticIcons() {
 
 function bindEvents() {
   // Library controls
-  els.btnImportPdf.addEventListener("click", () => els.fileInput.click());
+  els.btnImportPdf.addEventListener("click", openImportSheet);
   els.fileInput.addEventListener("change", (e) => {
-    importFiles(e.target.files);
+    const fixedSeries = pendingImportSeries || "";
+    pendingImportSeries = null;
+    importFiles(e.target.files, { fixedSeries });
+    e.target.value = "";
+  });
+  els.folderInput.addEventListener("change", (e) => {
+    importFiles(e.target.files, { useFolderAsSeries: true });
     e.target.value = "";
   });
 
@@ -2414,23 +2794,24 @@ function bindEvents() {
     openAboutModal();
   });
 
-  // Drag & drop PDFs anywhere on Library view
+  // Drag & drop PDFs or Folders anywhere on Library view (ignore internal doc drags)
   ["dragenter", "dragover"].forEach((ev) => {
     els.libraryContent.addEventListener(ev, (e) => {
+      if (draggedDocId) return;
       e.preventDefault();
       els.libraryContent.classList.add("drag-over");
     });
   });
   ["dragleave", "drop"].forEach((ev) => {
     els.libraryContent.addEventListener(ev, (e) => {
+      if (draggedDocId) return;
       e.preventDefault();
       els.libraryContent.classList.remove("drag-over");
     });
   });
   els.libraryContent.addEventListener("drop", (e) => {
-    if (e.dataTransfer?.files?.length) {
-      importFiles(e.dataTransfer.files);
-    }
+    if (draggedDocId) return;
+    importFromDropEvent(e.dataTransfer);
   });
 
   // Reader toolbar buttons
