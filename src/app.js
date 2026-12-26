@@ -26,7 +26,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.4.1";
+const APP_VERSION = "1.4.2";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
