@@ -25,6 +25,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
+const APP_VERSION = "1.1.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 
 function loadPrefs() {
@@ -293,6 +294,16 @@ function openAboutModal() {
         <button class="icon-btn subtle" id="about-close">${ICONS.close}</button>
       </div>
       <div class="modal-body">
+        <div class="ios-group">
+          <div class="ios-group-title">アプリ情報</div>
+          <div class="ios-group-card">
+            <div class="ios-row">
+              <div class="ios-row-label">バージョン</div>
+              <div style="font-size:14px;font-weight:600;color:var(--text-secondary);">v${APP_VERSION}</div>
+            </div>
+          </div>
+        </div>
+
         <div class="ios-group">
           <div class="ios-group-title">iPadホーム画面への追加方法（PWA）</div>
           <div class="ios-group-card">
@@ -1657,6 +1668,8 @@ function closeMobileSidebar() {
    INITIALIZATION
    ========================================================================== */
 function hydrateStaticIcons() {
+  const verEl = $("app-version-label");
+  if (verEl) verEl.textContent = `Reader & Security · v${APP_VERSION}`;
   $("lib-search-icon").innerHTML = ICONS.search;
   els.btnOpenSidebar.innerHTML = ICONS.menu;
   els.btnViewGrid.innerHTML = ICONS.grid;
