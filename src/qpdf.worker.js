@@ -4,39 +4,13 @@
 importScripts("../vendor/qpdf/qpdf.js");
 
 const WASM_URL = new URL("../vendor/qpdf/qpdf.wasm", self.location.href).href;
-let compiledWasmPromise = null;
-
-function getCompiledWasmModule() {
-  if (!compiledWasmPromise) {
-    compiledWasmPromise = fetch(WASM_URL)
-      .then((res) => {
-        if (!res.ok) throw new Error(`Failed to fetch qpdf.wasm (${res.status})`);
-        return res.arrayBuffer();
-      })
-      .then((buf) => WebAssembly.compile(buf))
-      .catch((err) => {
-        compiledWasmPromise = null;
-        throw err;
-      });
-  }
-  return compiledWasmPromise;
-}
 
 async function runQpdf(args, inputBytes, expectOutput = false) {
   const stdout = [];
   const stderr = [];
-  const compiledModule = await getCompiledWasmModule();
 
   const qpdf = await Module({
     locateFile: (path) => (path.endsWith(".wasm") ? WASM_URL : path),
-    instantiateWasm: (imports, successCallback) => {
-      WebAssembly.instantiate(compiledModule, imports)
-        .then((instance) => successCallback(instance, compiledModule))
-        .catch((err) => {
-          stderr.push(String(err?.message || err));
-        });
-      return {};
-    },
     noInitialRun: true,
     print: (line) => stdout.push(String(line)),
     printErr: (line) => stderr.push(String(line)),

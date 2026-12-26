@@ -27,7 +27,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.5.1";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -406,7 +406,36 @@ async function forceRefreshAppCache() {
     }
     if ("serviceWorker" in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      for (const reg of regs) {
+        await reg.update().catch(() => {});
+        // If a new SW is installing right now, wait briefly for it to reach waiting state
+        if (reg.installing) {
+          await new Promise((resolve) => {
+            const sw = reg.installing;
+            const timer = setTimeout(resolve, 4000);
+            sw.addEventListener("statechange", () => {
+              if (sw.state === "installed" || sw.state === "redundant") {
+                clearTimeout(timer);
+                resolve();
+              }
+            });
+          });
+        }
+        if (reg.waiting) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 2500);
+            navigator.serviceWorker.addEventListener(
+              "controllerchange",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
+            reg.waiting.postMessage("SKIP_WAITING");
+          });
+        }
+      }
     }
   } catch {
     // ignore
@@ -2633,9 +2662,16 @@ function setupReaderInteractions() {
 
   // 2-finger pinch-to-zoom state
   let pinching = false;
+  let wasPinchingInGesture = false;
   let pinchStartDist = 0;
   let pinchStartZoom = 1.0;
   let pinchPreviewRatio = 1.0;
+
+  const resetPinchState = () => {
+    pinching = false;
+    pinchPreviewRatio = 1.0;
+    els.readerStage.style.transform = "";
+  };
 
   const getTouchDist = (t1, t2) =>
     Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
@@ -2643,10 +2679,11 @@ function setupReaderInteractions() {
   els.readerViewport.addEventListener(
     "touchstart",
     (e) => {
-      if (e.touches.length === 2) {
+      if (e.touches.length >= 2) {
         const tab = getActiveTab();
         if (!tab) return;
         pinching = true;
+        wasPinchingInGesture = true;
         pinchStartDist = Math.max(1, getTouchDist(e.touches[0], e.touches[1]));
         pinchStartZoom = tab.zoom || 1.0;
         pinchPreviewRatio = 1.0;
@@ -2655,6 +2692,7 @@ function setupReaderInteractions() {
         return;
       }
       if (e.touches.length !== 1) return;
+      wasPinchingInGesture = false;
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
       touchStartTime = Date.now();
@@ -2677,7 +2715,7 @@ function setupReaderInteractions() {
         lastTouchMoveAt = Date.now();
         return;
       }
-      if (e.touches.length !== 1) return;
+      if (e.touches.length !== 1 || wasPinchingInGesture) return;
       if (
         Math.abs(e.touches[0].clientX - touchStartX) > 12 ||
         Math.abs(e.touches[0].clientY - touchStartY) > 12
@@ -2689,20 +2727,37 @@ function setupReaderInteractions() {
   );
 
   els.readerViewport.addEventListener(
+    "touchcancel",
+    () => {
+      resetPinchState();
+      wasPinchingInGesture = false;
+      lastTouchMoveAt = Date.now();
+    },
+    { passive: true }
+  );
+
+  els.readerViewport.addEventListener(
     "touchend",
     (e) => {
       if (pinching && e.touches.length < 2) {
-        pinching = false;
-        els.readerStage.style.transform = "";
+        const finalRatio = pinchPreviewRatio;
+        resetPinchState();
         const tab = getActiveTab();
-        if (tab && Math.abs(pinchPreviewRatio - 1.0) > 0.04) {
+        if (tab && Math.abs(finalRatio - 1.0) > 0.04) {
           tab.zoom = Math.max(
             0.5,
-            Math.min(3.0, Number((pinchStartZoom * pinchPreviewRatio).toFixed(2)))
+            Math.min(3.0, Number((pinchStartZoom * finalRatio).toFixed(2)))
           );
           readerController.updateSettings({ zoom: tab.zoom });
         }
-        pinchPreviewRatio = 1.0;
+        lastTouchMoveAt = Date.now();
+        if (e.touches.length === 0) wasPinchingInGesture = false;
+        return;
+      }
+
+      // If this finger lift finishes a multi-touch pinch gesture, never treat it as a swipe
+      if (wasPinchingInGesture) {
+        if (e.touches.length === 0) wasPinchingInGesture = false;
         lastTouchMoveAt = Date.now();
         return;
       }

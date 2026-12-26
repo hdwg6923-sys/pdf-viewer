@@ -326,7 +326,12 @@ export class PdfReaderController {
     if (!this.pdfDoc || token !== this.renderToken) return;
     try {
       const page = await this.pdfDoc.getPage(pageNum);
-      if (token !== this.renderToken) return;
+      if (
+        token !== this.renderToken ||
+        (this.settings.layout === "continuous" && wrapper.dataset.rendered !== "1")
+      ) {
+        return;
+      }
 
       const vp = page.getViewport({ scale });
       // Cap DPR to prevent iPad Safari canvas memory crashes on large pages
@@ -358,6 +363,12 @@ export class PdfReaderController {
       this.activeRenderTasks.set(pageNum, renderTask);
       await renderTask.promise;
       this.activeRenderTasks.delete(pageNum);
+
+      // Re-check in case page scrolled offscreen right as render finished
+      if (this.settings.layout === "continuous" && wrapper.dataset.rendered !== "1") {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     } catch (err) {
       if (err?.name !== "RenderingCancelledException") {
         console.warn("Page render warning:", pageNum, err);
