@@ -743,45 +743,57 @@ button:disabled {
   color: var(--text-primary);
 }
 
-/* Series Stack Card (iPadOS Folder / Book Stack Style) */
+/* Series Stack Card (Volume 1 Full Cover + Stacked Book Edge) */
 .series-stack-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 3 / 4;
-  border-radius: 12px;
+  margin-top: 4px;
+}
+
+.series-stack-wrap::before,
+.series-stack-wrap::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 100%;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  pointer-events: none;
+}
+
+.series-stack-wrap::before {
+  top: -6px;
+  left: 11px;
+  right: 11px;
+  opacity: 0.55;
+}
+
+.series-stack-wrap::after {
+  top: -3px;
+  left: 6px;
+  right: 6px;
+  opacity: 0.82;
+}
+
+.series-cover-single {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
   background: var(--bg-app);
   border: 1px solid var(--border-hairline);
-  padding: 10px;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08);
-  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
 }
 
-.series-stack-mini-grid {
-  width: 100%;
-  height: 100%;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  grid-template-rows: repeat(2, 1fr);
-  gap: 6px;
-}
-
-.series-mini-thumb {
-  width: 100%;
-  height: 100%;
-  border-radius: 5px;
-  overflow: hidden;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-tertiary);
-}
-
-.series-mini-thumb img {
+.series-cover-single img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -790,6 +802,7 @@ button:disabled {
 
 .series-count-badge {
   position: absolute;
+  z-index: 2;
   bottom: 8px;
   right: 8px;
   padding: 3px 9px;

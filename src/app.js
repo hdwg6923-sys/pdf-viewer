@@ -25,7 +25,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.3.2";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -1297,17 +1297,21 @@ function renderLibraryContent() {
           .map((entry) => {
             if (entry.type === "series") {
               const allSel = entry.docs.every((d) => state.selectedIds.has(d.id));
-              const thumbs = entry.docs.slice(0, 4);
-              const slots = [0, 1, 2, 3].map((i) => {
-                const item = thumbs[i];
-                if (!item) return `<div class="series-mini-thumb" style="opacity:0.35;"></div>`;
-                if (item.thumbnail) return `<div class="series-mini-thumb"><img src="${item.thumbnail}" alt="" /></div>`;
-                return `<div class="series-mini-thumb"><span style="width:18px;height:18px;">${ICONS.doc}</span></div>`;
-              });
+              const firstVol = entry.docs[0];
+              const coverThumb = firstVol?.thumbnail || entry.docs.find((d) => d.thumbnail)?.thumbnail || null;
               return `
                 <article class="doc-card ${state.selectionMode && allSel ? "selected" : ""}" data-series-open="${escapeHtml(entry.name)}">
                   <div class="series-stack-wrap">
-                    <div class="series-stack-mini-grid">${slots.join("")}</div>
+                    <div class="series-cover-single">
+                      ${
+                        coverThumb
+                          ? `<img src="${coverThumb}" alt="${escapeHtml(entry.name)}" />`
+                          : `<div class="doc-thumb-placeholder">
+                               ${ICONS.layers}
+                               <span>シリーズ</span>
+                             </div>`
+                      }
+                    </div>
                     <span class="series-count-badge">全 ${entry.docs.length} 冊</span>
                     ${
                       state.selectionMode
