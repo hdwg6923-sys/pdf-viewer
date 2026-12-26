@@ -1,4 +1,4 @@
-# PDF Viewer — iPad向け 読書＆セキュリティ管理PWA（v1.4.0）
+# PDF Viewer — iPad向け 読書＆セキュリティ管理PWA（v1.4.1）
 
 **完全ローカル処理・オフライン対応**のiPad向けPDFリーダー＆セキュリティ管理PWAです。
 
