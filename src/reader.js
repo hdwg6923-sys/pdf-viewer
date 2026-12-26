@@ -273,13 +273,32 @@ export class PdfReaderController {
         for (const entry of entries) {
           const el = entry.target;
           const pageNum = Number(el.dataset.page);
-          if (entry.isIntersecting && el.dataset.rendered !== "1") {
-            el.dataset.rendered = "1";
-            this.renderPageIntoWrapper(pageNum, el, scale, token);
+          if (entry.isIntersecting) {
+            if (el.dataset.rendered !== "1") {
+              el.dataset.rendered = "1";
+              this.renderPageIntoWrapper(pageNum, el, scale, token);
+            }
+          } else if (el.dataset.rendered === "1") {
+            // Virtualize offscreen canvases so 100-500p PDFs never hit iPad Safari's Canvas memory limit
+            const task = this.activeRenderTasks.get(pageNum);
+            if (task) {
+              try {
+                task.cancel();
+              } catch {
+                // ignore
+              }
+              this.activeRenderTasks.delete(pageNum);
+            }
+            const canvas = el.querySelector("canvas");
+            if (canvas) {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+            el.dataset.rendered = "0";
           }
         }
       },
-      { root: this.viewportEl, rootMargin: "500px 0px" }
+      { root: this.viewportEl, rootMargin: "750px 0px" }
     );
 
     this.stageEl.querySelectorAll(".pdf-page-wrapper").forEach((el) => this.io.observe(el));

@@ -1,8 +1,8 @@
 // Offline Service Worker for PDF Viewer PWA (iPadOS / Desktop)
-// Network-first for app shell (HTML/JS/CSS) so iPad picks up updates immediately when online,
-// Cache-first for heavy static vendor binaries (PDF.js, cmaps, qpdf-wasm, icons) for instant offline speed.
+// Network-first for app shell (HTML/JS/CSS) when online, Cache-first for heavy vendor binaries & Japanese CMaps.
+// Waits for explicit SKIP_WAITING message so active user sessions are never forcibly reloaded mid-task.
 
-const CACHE_NAME = "ipad-pdf-viewer-v1.4.4";
+const CACHE_NAME = "ipad-pdf-viewer-v1.5.0";
 
 const CORE_ASSETS = [
   "./",
@@ -26,6 +26,25 @@ const CORE_ASSETS = [
   "./vendor/pdfjs/pdf.worker.min.mjs",
   "./vendor/qpdf/qpdf.js",
   "./vendor/qpdf/qpdf.wasm",
+  // Essential Japanese CMaps precached so offline first-open never garbles Japanese PDFs
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-0.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-1.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-2.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-3.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-4.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-5.bcmap",
+  "./vendor/pdfjs/cmaps/Adobe-Japan1-6.bcmap",
+  "./vendor/pdfjs/cmaps/UniJIS-UTF16-H.bcmap",
+  "./vendor/pdfjs/cmaps/UniJIS-UTF16-V.bcmap",
+  "./vendor/pdfjs/cmaps/UniJIS-UCS2-H.bcmap",
+  "./vendor/pdfjs/cmaps/UniJIS-UCS2-V.bcmap",
+  "./vendor/pdfjs/cmaps/90ms-RKSJ-H.bcmap",
+  "./vendor/pdfjs/cmaps/90ms-RKSJ-V.bcmap",
+  "./vendor/pdfjs/cmaps/EUC-H.bcmap",
+  "./vendor/pdfjs/cmaps/EUC-V.bcmap",
+  "./vendor/pdfjs/cmaps/H.bcmap",
+  "./vendor/pdfjs/cmaps/V.bcmap",
 ];
 
 self.addEventListener("install", (event) => {
@@ -37,7 +56,6 @@ self.addEventListener("install", (event) => {
           CORE_ASSETS.map((url) => new Request(url, { cache: "reload" }))
         )
       )
-      .then(() => self.skipWaiting())
   );
 });
 
@@ -69,7 +87,7 @@ self.addEventListener("fetch", (event) => {
   const isVendorOrIcon =
     url.pathname.includes("/vendor/") || url.pathname.includes("/icons/");
 
-  // Heavy immutable vendor files & icons: Cache-First (fast & offline-ready)
+  // Heavy immutable vendor files, CMaps & icons: Cache-First
   if (isVendorOrIcon) {
     event.respondWith(
       caches.match(req).then((cached) => {

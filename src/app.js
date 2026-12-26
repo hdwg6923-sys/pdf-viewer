@@ -9,6 +9,7 @@ import {
   replaceDocumentBytes,
   deleteDocument,
   getStorageStats,
+  requestPersistentStorage,
   formatBytes,
   generateId,
 } from "./db.js";
@@ -26,7 +27,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.4.4";
+const APP_VERSION = "1.5.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -155,6 +156,9 @@ const els = {
   toastContainer: $("toast-container"),
   metaThemeColor: $("meta-theme-color"),
   iosBlurFix: $("ios-blur-fix"),
+  updateBanner: $("update-banner"),
+  btnApplyUpdate: $("btn-apply-update"),
+  btnDismissUpdate: $("btn-dismiss-update"),
 };
 
 let readerController = null;
@@ -499,6 +503,10 @@ async function importPdfEntries(entries, { defaultSeries = "" } = {}) {
       } catch (err) {
         console.error(err);
         failedCount++;
+        if (err?.message && err.message.includes("保存容量")) {
+          showToast(err.message, "error");
+          break;
+        }
       }
       if (progress) progress.update(i + 1, file.name);
     }
@@ -782,7 +790,7 @@ async function addPdfBytesToLibrary(name, bytes, extraMeta = {}) {
   const now = Date.now();
   const meta = {
     id,
-    name: name.endsWith(".pdf") ? name : `${name}.pdf`,
+    name: name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`,
     size: bytes.byteLength,
     numPages,
     lastPage: 1,
@@ -2619,16 +2627,37 @@ function setupReaderInteractions() {
   let touchStartX = 0;
   let touchStartY = 0;
   let touchStartTime = 0;
-  let pointerMoved = false;
+  let lastTouchMoveAt = 0;
+  let lastTapTime = 0;
+  let singleTapTimer = null;
+
+  // 2-finger pinch-to-zoom state
+  let pinching = false;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1.0;
+  let pinchPreviewRatio = 1.0;
+
+  const getTouchDist = (t1, t2) =>
+    Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
   els.readerViewport.addEventListener(
     "touchstart",
     (e) => {
+      if (e.touches.length === 2) {
+        const tab = getActiveTab();
+        if (!tab) return;
+        pinching = true;
+        pinchStartDist = Math.max(1, getTouchDist(e.touches[0], e.touches[1]));
+        pinchStartZoom = tab.zoom || 1.0;
+        pinchPreviewRatio = 1.0;
+        lastTouchMoveAt = Date.now();
+        els.readerStage.style.transformOrigin = "center top";
+        return;
+      }
       if (e.touches.length !== 1) return;
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
       touchStartTime = Date.now();
-      pointerMoved = false;
     },
     { passive: true }
   );
@@ -2636,32 +2665,64 @@ function setupReaderInteractions() {
   els.readerViewport.addEventListener(
     "touchmove",
     (e) => {
+      if (pinching && e.touches.length === 2) {
+        e.preventDefault();
+        const dist = getTouchDist(e.touches[0], e.touches[1]);
+        const targetZoom = Math.max(
+          0.5,
+          Math.min(3.0, pinchStartZoom * (dist / pinchStartDist))
+        );
+        pinchPreviewRatio = targetZoom / pinchStartZoom;
+        els.readerStage.style.transform = `scale(${pinchPreviewRatio.toFixed(3)})`;
+        lastTouchMoveAt = Date.now();
+        return;
+      }
       if (e.touches.length !== 1) return;
       if (
         Math.abs(e.touches[0].clientX - touchStartX) > 12 ||
         Math.abs(e.touches[0].clientY - touchStartY) > 12
       ) {
-        pointerMoved = true;
+        lastTouchMoveAt = Date.now();
       }
     },
-    { passive: true }
+    { passive: false }
   );
 
   els.readerViewport.addEventListener(
     "touchend",
     (e) => {
+      if (pinching && e.touches.length < 2) {
+        pinching = false;
+        els.readerStage.style.transform = "";
+        const tab = getActiveTab();
+        if (tab && Math.abs(pinchPreviewRatio - 1.0) > 0.04) {
+          tab.zoom = Math.max(
+            0.5,
+            Math.min(3.0, Number((pinchStartZoom * pinchPreviewRatio).toFixed(2)))
+          );
+          readerController.updateSettings({ zoom: tab.zoom });
+        }
+        pinchPreviewRatio = 1.0;
+        lastTouchMoveAt = Date.now();
+        return;
+      }
+
       if (e.changedTouches.length !== 1) return;
       const dx = e.changedTouches[0].clientX - touchStartX;
       const dy = e.changedTouches[0].clientY - touchStartY;
       const dt = Date.now() - touchStartTime;
 
-      // Horizontal swipe to turn pages in single / spread modes
+      // Horizontal swipe to turn pages in single / spread modes (only when not zoomed-in panning)
+      const tab = getActiveTab();
+      const canSwipeTurn = !tab || (tab.zoom || 1) <= 1.05;
       if (
+        canSwipeTurn &&
         state.prefs.layout !== "continuous" &&
         dt < 450 &&
         Math.abs(dx) > 55 &&
         Math.abs(dx) > Math.abs(dy) * 1.4
       ) {
+        lastTouchMoveAt = Date.now();
         const swipeLeft = dx < 0;
         if (state.prefs.direction === "rtl") {
           if (swipeLeft) readerController.prevPage();
@@ -2675,9 +2736,10 @@ function setupReaderInteractions() {
     { passive: true }
   );
 
-  // Tap zones: center toggles toolbars; left/right edges turn pages in single/spread modes
+  // Tap zones: center toggles toolbars (double-tap zooms); left/right edges turn pages in single/spread modes
   els.readerViewport.addEventListener("click", (e) => {
-    if (pointerMoved) return;
+    // Ignore synthetic click immediately following a touch drag/swipe/pinch, without blocking later mouse clicks
+    if (Date.now() - lastTouchMoveAt < 320) return;
     if (state.activePopover) {
       closePopovers();
       return;
@@ -2698,10 +2760,25 @@ function setupReaderInteractions() {
       return;
     }
 
-    // Center tap toggles chrome visibility (shows toolbar with Fullscreen Exit button when needed)
-    state.chromeHidden = !state.chromeHidden;
-    els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
-    syncTopEdgeColor();
+    // Center tap: double-tap toggles zoom (1.0x <-> 1.7x), single-tap toggles chrome
+    const now = Date.now();
+    if (now - lastTapTime < 280) {
+      clearTimeout(singleTapTimer);
+      lastTapTime = 0;
+      const tab = getActiveTab();
+      if (tab) {
+        tab.zoom = (tab.zoom || 1) > 1.15 ? 1.0 : 1.7;
+        readerController.updateSettings({ zoom: tab.zoom });
+      }
+      return;
+    }
+    lastTapTime = now;
+    clearTimeout(singleTapTimer);
+    singleTapTimer = setTimeout(() => {
+      state.chromeHidden = !state.chromeHidden;
+      els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
+      syncTopEdgeColor();
+    }, 240);
   });
 
   // Floating side arrows
@@ -2721,11 +2798,15 @@ function setupReaderInteractions() {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-    if (e.key === "ArrowLeft") {
+    if (e.key === " ") {
+      e.preventDefault();
+      if (e.shiftKey) readerController.prevPage();
+      else readerController.nextPage();
+    } else if (e.key === "ArrowLeft") {
       e.preventDefault();
       if (state.prefs.direction === "rtl") readerController.nextPage();
       else readerController.prevPage();
-    } else if (e.key === "ArrowRight" || e.key === " ") {
+    } else if (e.key === "ArrowRight") {
       e.preventDefault();
       if (state.prefs.direction === "rtl") readerController.prevPage();
       else readerController.nextPage();
@@ -2866,23 +2947,31 @@ function bindEvents() {
     openAboutModal();
   });
 
-  // Drag & drop PDFs or Folders anywhere on Library view (ignore internal doc drags)
-  ["dragenter", "dragover"].forEach((ev) => {
-    els.libraryContent.addEventListener(ev, (e) => {
-      if (draggedDocId) return;
-      e.preventDefault();
-      els.libraryContent.classList.add("drag-over");
-    });
+  // Drag & drop PDFs or Folders anywhere on Library view (depth counter avoids child flicker)
+  let dragDepth = 0;
+  els.libraryContent.addEventListener("dragenter", (e) => {
+    if (draggedDocId) return;
+    e.preventDefault();
+    dragDepth++;
+    els.libraryContent.classList.add("drag-over");
   });
-  ["dragleave", "drop"].forEach((ev) => {
-    els.libraryContent.addEventListener(ev, (e) => {
-      if (draggedDocId) return;
-      e.preventDefault();
+  els.libraryContent.addEventListener("dragover", (e) => {
+    if (draggedDocId) return;
+    e.preventDefault();
+  });
+  els.libraryContent.addEventListener("dragleave", (e) => {
+    if (draggedDocId) return;
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
       els.libraryContent.classList.remove("drag-over");
-    });
+    }
   });
   els.libraryContent.addEventListener("drop", (e) => {
     if (draggedDocId) return;
+    e.preventDefault();
+    dragDepth = 0;
+    els.libraryContent.classList.remove("drag-over");
     importFromDropEvent(e.dataTransfer);
   });
 
@@ -2972,22 +3061,55 @@ async function init() {
 
   bindEvents();
   setupReaderInteractions();
+  requestPersistentStorage();
   await refreshLibrary();
 
   // Register Service Worker for full offline PWA support on iPadOS
-  // Auto-reloads cleanly once a new Service Worker takes control
+  // Shows a non-intrusive update banner instead of forcibly reloading mid-task
   if ("serviceWorker" in navigator) {
-    let reloaded = false;
+    let waitingWorker = null;
+    let userRequestedUpdate = false;
+
+    const showUpdateBanner = (worker) => {
+      if (!worker) return;
+      waitingWorker = worker;
+      els.updateBanner.classList.remove("hidden");
+    };
+
+    els.btnApplyUpdate.addEventListener("click", () => {
+      if (!waitingWorker) return;
+      userRequestedUpdate = true;
+      els.updateBanner.classList.add("hidden");
+      waitingWorker.postMessage("SKIP_WAITING");
+    });
+
+    els.btnDismissUpdate.addEventListener("click", () => {
+      els.updateBanner.classList.add("hidden");
+    });
+
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (reloaded) return;
-      reloaded = true;
-      window.location.reload();
+      if (userRequestedUpdate) {
+        window.location.reload();
+      }
     });
 
     navigator.serviceWorker
       .register("./sw.js", { updateViaCache: "none" })
       .then((reg) => {
-        // Check for updates whenever the user returns to the iPad PWA
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          showUpdateBanner(reg.waiting);
+        }
+        reg.addEventListener("updatefound", () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener("statechange", () => {
+            if (installing.state === "installed" && navigator.serviceWorker.controller) {
+              showUpdateBanner(installing);
+            }
+          });
+        });
+
+        // Silently check for updates when returning to the iPad PWA
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState === "visible") {
             reg.update().catch(() => {});

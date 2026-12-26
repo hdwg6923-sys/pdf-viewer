@@ -3,16 +3,39 @@
 
 importScripts("../vendor/qpdf/qpdf.js");
 
+const WASM_URL = new URL("../vendor/qpdf/qpdf.wasm", self.location.href).href;
+let compiledWasmPromise = null;
+
+function getCompiledWasmModule() {
+  if (!compiledWasmPromise) {
+    compiledWasmPromise = fetch(WASM_URL)
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch qpdf.wasm (${res.status})`);
+        return res.arrayBuffer();
+      })
+      .then((buf) => WebAssembly.compile(buf))
+      .catch((err) => {
+        compiledWasmPromise = null;
+        throw err;
+      });
+  }
+  return compiledWasmPromise;
+}
+
 async function runQpdf(args, inputBytes, expectOutput = false) {
   const stdout = [];
   const stderr = [];
+  const compiledModule = await getCompiledWasmModule();
 
   const qpdf = await Module({
-    locateFile: (path) => {
-      if (path.endsWith(".wasm")) {
-        return new URL("../vendor/qpdf/qpdf.wasm", self.location.href).href;
-      }
-      return path;
+    locateFile: (path) => (path.endsWith(".wasm") ? WASM_URL : path),
+    instantiateWasm: (imports, successCallback) => {
+      WebAssembly.instantiate(compiledModule, imports)
+        .then((instance) => successCallback(instance, compiledModule))
+        .catch((err) => {
+          stderr.push(String(err?.message || err));
+        });
+      return {};
     },
     noInitialRun: true,
     print: (line) => stdout.push(String(line)),
@@ -149,7 +172,7 @@ function parseEncryptionOutput(stdout, stderr, exitCode) {
   };
 }
 
-async function getPasswordMode(inputBytes, password) {
+async function getPasswordMode(inputBytes, password, { checkRequiresOpen = true } = {}) {
   // Primary path: structured JSON output from qpdf (`--json --json-key=encrypt`)
   const jsonArgs = [];
   if (password) jsonArgs.push(`--password=${password}`);
@@ -246,9 +269,11 @@ async function getPasswordMode(inputBytes, password) {
     }
   }
 
-  // Check whether opening the PDF requires a non-empty user password
-  const reqRes = await runQpdf(["--requires-password", "/input.pdf"], inputBytes, false);
-  info.requiresOpenPassword = reqRes.exitCode === 0;
+  // Check whether opening the PDF requires a non-empty user password (only needed for inspect UI)
+  if (checkRequiresOpen) {
+    const reqRes = await runQpdf(["--requires-password", "/input.pdf"], inputBytes, false);
+    info.requiresOpenPassword = reqRes.exitCode === 0;
+  }
   if (!info.passwordMode) {
     info.passwordMode = !info.requiresOpenPassword && !password ? "user" : "owner";
   }
@@ -277,7 +302,7 @@ self.onmessage = async (event) => {
       } = payload;
 
       // Verify current encryption / password first (legally clean owner check)
-      const currentInfo = await getPasswordMode(inputBytes, currentPassword);
+      const currentInfo = await getPasswordMode(inputBytes, currentPassword, { checkRequiresOpen: false });
       if (currentInfo.encrypted) {
         if (currentInfo.invalidPassword) {
           throw new Error("現在のパスワードが正しくありません。");
@@ -335,7 +360,7 @@ self.onmessage = async (event) => {
       const { currentPassword = "" } = payload;
 
       // Enforce explicit current password verification before decrypting
-      const currentInfo = await getPasswordMode(inputBytes, currentPassword);
+      const currentInfo = await getPasswordMode(inputBytes, currentPassword, { checkRequiresOpen: false });
       if (!currentInfo.encrypted) {
         throw new Error("このPDFはすでにセキュリティ保護されていません。");
       }

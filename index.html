@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="PDF Viewer" />
-  <meta name="theme-color" content="#F2F2F7" id="meta-theme-color" />
+  <meta name="theme-color" content="#F9F9FB" id="meta-theme-color" />
 
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
@@ -33,7 +33,7 @@
             <img src="./icons/icon.svg" alt="PDF Viewer" />
             <div>
               <div class="brand-title">PDF Viewer</div>
-              <div class="brand-sub" id="app-version-label">Reader &amp; Security · v1.4.4</div>
+              <div class="brand-sub" id="app-version-label">Reader &amp; Security · v1.5.0</div>
             </div>
           </div>
 
@@ -119,22 +119,22 @@
         <header class="reader-chrome-top">
           <div class="reader-toolbar">
             <div class="reader-toolbar-left">
-              <button class="icon-btn" id="btn-back-library" title="ライブラリへ戻る"></button>
-              <button class="icon-btn" id="btn-toggle-inspector" title="サムネイル・目次・しおり"></button>
+              <button class="icon-btn" id="btn-back-library" title="ライブラリへ戻る" aria-label="ライブラリへ戻る"></button>
+              <button class="icon-btn" id="btn-toggle-inspector" title="サムネイル・目次・しおり" aria-label="サムネイル・目次・しおり"></button>
             </div>
 
             <div class="reader-title-center">
               <span id="reader-doc-title" class="reader-doc-title">Document.pdf</span>
-              <button id="reader-lock-chip" class="reader-lock-chip hidden" title="セキュリティ設定を開く"></button>
+              <button id="reader-lock-chip" class="reader-lock-chip hidden" title="セキュリティ設定を開く" aria-label="セキュリティ設定を開く"></button>
             </div>
 
             <div class="reader-toolbar-right">
-              <button class="icon-btn" id="btn-reader-search" title="文書内検索"></button>
-              <button class="icon-btn" id="btn-reader-display" title="表示設定"></button>
-              <button class="icon-btn" id="btn-reader-bookmark" title="このページにしおり"></button>
-              <button class="icon-btn" id="btn-reader-security" title="PDFセキュリティ設定"></button>
-              <button class="icon-btn" id="btn-reader-fullscreen" title="全画面モード (F)"></button>
-              <button class="icon-btn" id="btn-reader-export" title="共有・書き出し"></button>
+              <button class="icon-btn" id="btn-reader-search" title="文書内検索" aria-label="文書内検索"></button>
+              <button class="icon-btn" id="btn-reader-display" title="表示設定" aria-label="表示設定"></button>
+              <button class="icon-btn" id="btn-reader-bookmark" title="このページにしおり" aria-label="このページにしおり"></button>
+              <button class="icon-btn" id="btn-reader-security" title="PDFセキュリティ設定" aria-label="PDFセキュリティ設定"></button>
+              <button class="icon-btn" id="btn-reader-fullscreen" title="全画面モード (F)" aria-label="全画面モード"></button>
+              <button class="icon-btn" id="btn-reader-export" title="共有・書き出し" aria-label="共有・書き出し"></button>
             </div>
           </div>
 
@@ -188,6 +188,13 @@
   <!-- Hidden File & Folder Inputs -->
   <input id="file-input" type="file" accept="application/pdf,.pdf" multiple class="hidden" />
   <input id="folder-input" type="file" webkitdirectory directory multiple class="hidden" />
+
+  <!-- Safe App Update Banner (shown when new Service Worker is waiting) -->
+  <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
+    <span>新しいバージョンがあります</span>
+    <button type="button" id="btn-apply-update" class="update-banner-btn">更新</button>
+    <button type="button" id="btn-dismiss-update" class="update-banner-dismiss" aria-label="あとで">あとで</button>
+  </div>
 
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

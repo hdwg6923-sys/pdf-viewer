@@ -69,6 +69,24 @@ export async function getDocumentBytes(id) {
   });
 }
 
+function wrapStorageError(err) {
+  if (err && (err.name === "QuotaExceededError" || err.code === 22)) {
+    return new Error("端末の保存容量上限に達しました。不要なPDFを削除してからお試しください。");
+  }
+  return err;
+}
+
+export async function requestPersistentStorage() {
+  if (navigator.storage?.persist) {
+    try {
+      return await navigator.storage.persist();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export async function saveDocument(meta, bytes) {
   const db = await openDB();
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -77,7 +95,8 @@ export async function saveDocument(meta, bytes) {
     tx.objectStore(STORE_META).put(meta);
     tx.objectStore(STORE_BLOBS).put({ id: meta.id, bytes: data });
     tx.oncomplete = () => resolve(meta);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(wrapStorageError(tx.error));
+    tx.onabort = () => reject(wrapStorageError(tx.error));
   });
 }
 

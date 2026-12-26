@@ -172,10 +172,10 @@ export async function openSecurityModal({
           <div class="ios-group-title">現在のパスワード確認（必須）</div>
           <div class="ios-group-card">
             <div class="ios-row vertical">
-              <label class="ios-row-label" for="sec-current-pw">現在の権限（または閲覧）パスワード</label>
+              <label class="ios-row-label" for="sec-current-pw">現在の権限パスワード（閲覧用と同じ場合はそのパスワード）</label>
               <input id="sec-current-pw" class="ios-input" type="password" autocomplete="off"
-                placeholder="現在のパスワードを入力" value="${escapeHtml(formState.currentPassword)}" />
-              <span class="ios-row-desc">権限変更や解除を行うには、正当なパスワードの確認が必要です。</span>
+                placeholder="現在の権限パスワードを入力" value="${escapeHtml(formState.currentPassword)}" />
+              <span class="ios-row-desc">閲覧パスワードと権限パスワードが別々のPDFでは、設定変更・解除に権限パスワードが必要です。</span>
             </div>
           </div>
         </div>`
