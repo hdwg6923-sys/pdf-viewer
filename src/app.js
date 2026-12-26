@@ -25,8 +25,9 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
+const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 
 function loadPrefs() {
   try {
@@ -51,7 +52,11 @@ const savedPrefs = loadPrefs();
 const state = {
   view: "library", // library | reader
   documents: [],
-  filter: "all", // all | recent | favorites | encrypted
+  filter: "all", // all | recent | favorites | encrypted | series
+  activeSeries: null, // string | null when viewing a specific series
+  groupBySeries: savedPrefs.groupBySeries !== false,
+  selectionMode: false,
+  selectedIds: new Set(),
   searchQuery: "",
   sortBy: savedPrefs.sortBy || "lastOpened",
   viewMode: savedPrefs.viewMode || "grid",
@@ -91,11 +96,17 @@ const els = {
   librarySidebar: $("library-sidebar"),
   mobileSidebarBackdrop: $("mobile-sidebar-backdrop"),
   sidebarNav: $("sidebar-nav"),
+  sidebarSeriesSection: $("sidebar-series-section"),
+  sidebarSeriesNav: $("sidebar-series-nav"),
   libraryHeading: $("library-heading"),
   libraryContent: $("library-content"),
+  seriesHeaderBar: $("series-header-bar"),
+  selectionActionBar: $("selection-action-bar"),
   resumeTabsBar: $("resume-tabs-bar"),
   libSearchInput: $("lib-search-input"),
   libSortSelect: $("lib-sort-select"),
+  btnGroupSeries: $("btn-group-series"),
+  btnSelectMode: $("btn-select-mode"),
   btnViewGrid: $("btn-view-grid"),
   btnViewList: $("btn-view-list"),
   btnImportPdf: $("btn-import-pdf"),
@@ -373,7 +384,8 @@ async function importFiles(fileList) {
     try {
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
-      const doc = await addPdfBytesToLibrary(file.name, bytes);
+      const extra = state.activeSeries ? { series: state.activeSeries } : {};
+      const doc = await addPdfBytesToLibrary(file.name, bytes, extra);
       lastDocId = doc.id;
       addedCount++;
     } catch (err) {
@@ -423,6 +435,7 @@ async function addPdfBytesToLibrary(name, bytes, extraMeta = {}) {
     lastPage: 1,
     bookmarks: [],
     favorite: false,
+    series: "",
     encrypted,
     thumbnail,
     createdAt: now,
@@ -451,18 +464,58 @@ async function addSampleDocument() {
 
 async function refreshLibrary() {
   state.documents = await listDocuments();
+  // Prune any selectedIds that no longer exist
+  const idSet = new Set(state.documents.map((d) => d.id));
+  for (const id of [...state.selectedIds]) {
+    if (!idSet.has(id)) state.selectedIds.delete(id);
+  }
+  // If viewing a series that has no remaining books, return to All Documents
+  if (state.activeSeries) {
+    const stillHas = state.documents.some((d) => (d.series || "") === state.activeSeries);
+    if (!stillHas) {
+      state.activeSeries = null;
+      if (state.filter === "series") state.filter = "all";
+    }
+  }
   renderSidebar();
+  renderSeriesHeaderBar();
   renderLibraryContent();
+  renderSelectionActionBar();
   renderResumeTabsBar();
+  updateLibraryToolbarControls();
   const stats = await getStorageStats();
   els.storageCount.textContent = `${stats.count} 件の書類`;
   els.storageSize.textContent = formatBytes(stats.totalBytes);
 }
 
+function getAllSeriesList() {
+  const map = new Map();
+  for (const d of state.documents) {
+    const name = (d.series || "").trim();
+    if (!name) continue;
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(d);
+  }
+  return [...map.entries()]
+    .map(([name, docs]) => ({
+      name,
+      docs: [...docs].sort((a, b) => nameCollator.compare(a.name || "", b.name || "")),
+      count: docs.length,
+      lastOpenedAt: Math.max(...docs.map((d) => d.lastOpenedAt || 0)),
+      updatedAt: Math.max(...docs.map((d) => d.updatedAt || 0)),
+    }))
+    .sort((a, b) => nameCollator.compare(a.name, b.name));
+}
+
 function getFilteredDocuments() {
   let docs = [...state.documents];
-  if (state.filter === "recent") {
-    docs = docs.filter((d) => d.lastOpenedAt).sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0)).slice(0, 20);
+  if (state.activeSeries) {
+    docs = docs.filter((d) => (d.series || "").trim() === state.activeSeries);
+  } else if (state.filter === "recent") {
+    docs = docs
+      .filter((d) => d.lastOpenedAt)
+      .sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0))
+      .slice(0, 20);
   } else if (state.filter === "favorites") {
     docs = docs.filter((d) => d.favorite);
   } else if (state.filter === "encrypted") {
@@ -471,17 +524,156 @@ function getFilteredDocuments() {
 
   const q = state.searchQuery.trim().toLowerCase();
   if (q) {
-    docs = docs.filter((d) => (d.name || "").toLowerCase().includes(q));
+    docs = docs.filter(
+      (d) =>
+        (d.name || "").toLowerCase().includes(q) ||
+        (d.series || "").toLowerCase().includes(q)
+    );
   }
 
-  if (state.sortBy === "name") {
-    docs.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ja"));
+  if (state.activeSeries || state.sortBy === "name") {
+    docs.sort((a, b) => nameCollator.compare(a.name || "", b.name || ""));
   } else if (state.sortBy === "updated") {
     docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   } else {
-    docs.sort((a, b) => (b.lastOpenedAt || b.updatedAt || 0) - (a.lastOpenedAt || a.updatedAt || 0));
+    docs.sort(
+      (a, b) => (b.lastOpenedAt || b.updatedAt || 0) - (a.lastOpenedAt || a.updatedAt || 0)
+    );
   }
   return docs;
+}
+
+function updateLibraryToolbarControls() {
+  const showGroupToggle = !state.activeSeries && state.filter === "all";
+  els.btnGroupSeries.classList.toggle("hidden", !showGroupToggle);
+  els.btnGroupSeries.classList.toggle("active", state.groupBySeries);
+  els.btnGroupSeries.innerHTML = `${ICONS.layers}<span>シリーズまとめ</span>`;
+
+  els.btnSelectMode.classList.toggle("active", state.selectionMode);
+  els.btnSelectMode.innerHTML = state.selectionMode
+    ? `${ICONS.check}<span>完了</span>`
+    : `<span>選択</span>`;
+}
+
+function setSelectionMode(enabled) {
+  state.selectionMode = enabled;
+  if (!enabled) state.selectedIds.clear();
+  updateLibraryToolbarControls();
+  renderLibraryContent();
+  renderSelectionActionBar();
+}
+
+function toggleDocSelection(docId) {
+  if (state.selectedIds.has(docId)) state.selectedIds.delete(docId);
+  else state.selectedIds.add(docId);
+  renderLibraryContent();
+  renderSelectionActionBar();
+}
+
+function openSeriesView(seriesName) {
+  state.filter = "series";
+  state.activeSeries = seriesName;
+  state.selectedIds.clear();
+  closeMobileSidebar();
+  renderSidebar();
+  renderSeriesHeaderBar();
+  renderLibraryContent();
+  renderSelectionActionBar();
+  updateLibraryToolbarControls();
+}
+
+function exitSeriesView() {
+  state.activeSeries = null;
+  state.filter = "all";
+  state.selectedIds.clear();
+  renderSidebar();
+  renderSeriesHeaderBar();
+  renderLibraryContent();
+  renderSelectionActionBar();
+  updateLibraryToolbarControls();
+}
+
+function renderSeriesHeaderBar() {
+  if (!state.activeSeries) {
+    els.seriesHeaderBar.classList.add("hidden");
+    return;
+  }
+  const seriesName = state.activeSeries;
+  const docs = state.documents.filter((d) => (d.series || "").trim() === seriesName);
+  els.seriesHeaderBar.classList.remove("hidden");
+  els.seriesHeaderBar.innerHTML = `
+    <div class="series-header-left">
+      <button type="button" class="icon-btn" id="btn-series-back">${ICONS.chevronLeft}<span>すべての書類</span></button>
+      <span style="color:var(--text-tertiary);">/</span>
+      <strong style="font-size:15px;">${escapeHtml(seriesName)}</strong>
+      <span style="font-size:12.5px;color:var(--text-tertiary);">（全 ${docs.length} 冊）</span>
+    </div>
+    <div class="series-header-actions">
+      <button type="button" class="pill-toggle-btn" id="btn-series-rename">${ICONS.edit}<span>名前変更</span></button>
+      <button type="button" class="pill-toggle-btn" id="btn-series-ungroup">${ICONS.layers}<span>シリーズ解除</span></button>
+      <button type="button" class="pill-toggle-btn danger" id="btn-series-delete-all">${ICONS.trash}<span>シリーズごと削除</span></button>
+    </div>
+  `;
+
+  els.seriesHeaderBar.querySelector("#btn-series-back").addEventListener("click", exitSeriesView);
+  els.seriesHeaderBar.querySelector("#btn-series-rename").addEventListener("click", () => renameSeries(seriesName));
+  els.seriesHeaderBar.querySelector("#btn-series-ungroup").addEventListener("click", () => ungroupSeries(seriesName));
+  els.seriesHeaderBar.querySelector("#btn-series-delete-all").addEventListener("click", () => {
+    confirmDeleteDocuments(
+      docs.map((d) => d.id),
+      `シリーズ「${seriesName}」内の全 ${docs.length} 冊を削除しますか？`
+    );
+  });
+}
+
+function renderSelectionActionBar() {
+  if (!state.selectionMode) {
+    els.selectionActionBar.classList.add("hidden");
+    return;
+  }
+  const visibleDocs = getFilteredDocuments();
+  const count = state.selectedIds.size;
+  const allSelected = visibleDocs.length > 0 && visibleDocs.every((d) => state.selectedIds.has(d.id));
+
+  els.selectionActionBar.classList.remove("hidden");
+  els.selectionActionBar.innerHTML = `
+    <div class="selection-action-group">
+      <button type="button" class="secondary-btn" id="btn-sel-all" style="height:36px;padding:0 12px;font-size:13.5px;">
+        ${allSelected ? "すべて解除" : "すべて選択"}
+      </button>
+      <span class="selection-count-label">${count} 件選択中</span>
+    </div>
+    <div class="selection-action-group">
+      <button type="button" class="secondary-btn" id="btn-sel-series" style="height:36px;padding:0 14px;font-size:13.5px;" ${count === 0 ? "disabled" : ""}>
+        <span style="width:16px;height:16px;display:inline-flex;">${ICONS.layers}</span>
+        <span>シリーズにまとめる</span>
+      </button>
+      <button type="button" class="primary-btn danger" id="btn-sel-delete" style="height:36px;padding:0 14px;font-size:13.5px;" ${count === 0 ? "disabled" : ""}>
+        <span style="width:16px;height:16px;display:inline-flex;">${ICONS.trash}</span>
+        <span>削除 (${count})</span>
+      </button>
+    </div>
+  `;
+
+  els.selectionActionBar.querySelector("#btn-sel-all").addEventListener("click", () => {
+    if (allSelected) {
+      visibleDocs.forEach((d) => state.selectedIds.delete(d.id));
+    } else {
+      visibleDocs.forEach((d) => state.selectedIds.add(d.id));
+    }
+    renderLibraryContent();
+    renderSelectionActionBar();
+  });
+
+  els.selectionActionBar.querySelector("#btn-sel-series").addEventListener("click", () => {
+    if (!state.selectedIds.size) return;
+    openSeriesPickerModal([...state.selectedIds]);
+  });
+
+  els.selectionActionBar.querySelector("#btn-sel-delete").addEventListener("click", () => {
+    if (!state.selectedIds.size) return;
+    confirmDeleteDocuments([...state.selectedIds]);
+  });
 }
 
 function renderSidebar() {
@@ -499,7 +691,7 @@ function renderSidebar() {
   els.sidebarNav.innerHTML = items
     .map(
       (it) => `
-      <button type="button" class="sidebar-item ${state.filter === it.key ? "active" : ""}" data-filter="${it.key}">
+      <button type="button" class="sidebar-item ${!state.activeSeries && state.filter === it.key ? "active" : ""}" data-filter="${it.key}">
         <span class="sidebar-item-left">
           ${it.icon}
           <span>${it.label}</span>
@@ -510,17 +702,50 @@ function renderSidebar() {
     )
     .join("");
 
-  const activeItem = items.find((i) => i.key === state.filter) || items[0];
-  els.libraryHeading.textContent = activeItem.label;
+  if (state.activeSeries) {
+    els.libraryHeading.textContent = state.activeSeries;
+  } else {
+    const activeItem = items.find((i) => i.key === state.filter) || items[0];
+    els.libraryHeading.textContent = activeItem.label;
+  }
 
   els.sidebarNav.querySelectorAll("[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      state.activeSeries = null;
       state.filter = btn.dataset.filter;
+      state.selectedIds.clear();
       closeMobileSidebar();
       renderSidebar();
+      renderSeriesHeaderBar();
       renderLibraryContent();
+      renderSelectionActionBar();
+      updateLibraryToolbarControls();
     });
   });
+
+  // Render Series list in sidebar
+  const seriesList = getAllSeriesList();
+  if (!seriesList.length) {
+    els.sidebarSeriesNav.innerHTML = `<div style="padding:4px 10px;font-size:12.5px;color:var(--text-tertiary);">まだシリーズがありません</div>`;
+  } else {
+    els.sidebarSeriesNav.innerHTML = seriesList
+      .map(
+        (s) => `
+        <button type="button" class="sidebar-item ${state.activeSeries === s.name ? "active" : ""}" data-sidebar-series="${escapeHtml(s.name)}">
+          <span class="sidebar-item-left" style="overflow:hidden;">
+            ${ICONS.layers}
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.name)}</span>
+          </span>
+          <span class="sidebar-count">${s.count}</span>
+        </button>
+      `
+      )
+      .join("");
+
+    els.sidebarSeriesNav.querySelectorAll("[data-sidebar-series]").forEach((btn) => {
+      btn.addEventListener("click", () => openSeriesView(btn.dataset.sidebarSeries));
+    });
+  }
 }
 
 function renderResumeTabsBar() {
@@ -549,6 +774,67 @@ function renderResumeTabsBar() {
       showReaderView();
     });
   });
+}
+
+function buildLibraryEntries(docs) {
+  // When in "すべての書類" with groupBySeries ON and no search query, collapse series into stack entries
+  const shouldGroup =
+    state.groupBySeries &&
+    !state.activeSeries &&
+    state.filter === "all" &&
+    !state.searchQuery.trim();
+
+  if (!shouldGroup) {
+    return docs.map((d) => ({ type: "doc", doc: d }));
+  }
+
+  const seriesBuckets = new Map();
+  const standalone = [];
+
+  for (const d of docs) {
+    const s = (d.series || "").trim();
+    if (s) {
+      if (!seriesBuckets.has(s)) seriesBuckets.set(s, []);
+      seriesBuckets.get(s).push(d);
+    } else {
+      standalone.push({ type: "doc", doc: d });
+    }
+  }
+
+  const seriesEntries = [...seriesBuckets.entries()].map(([name, list]) => {
+    const ordered = [...list].sort((a, b) => nameCollator.compare(a.name || "", b.name || ""));
+    return {
+      type: "series",
+      name,
+      docs: ordered,
+      sortName: name,
+      lastOpenedAt: Math.max(...list.map((d) => d.lastOpenedAt || 0)),
+      updatedAt: Math.max(...list.map((d) => d.updatedAt || 0)),
+      totalSize: list.reduce((acc, d) => acc + (d.size || 0), 0),
+    };
+  });
+
+  const combined = [...seriesEntries, ...standalone];
+  if (state.sortBy === "name") {
+    combined.sort((a, b) => {
+      const na = a.type === "series" ? a.name : a.doc.name || "";
+      const nb = b.type === "series" ? b.name : b.doc.name || "";
+      return nameCollator.compare(na, nb);
+    });
+  } else if (state.sortBy === "updated") {
+    combined.sort((a, b) => {
+      const ta = a.type === "series" ? a.updatedAt : a.doc.updatedAt || 0;
+      const tb = b.type === "series" ? b.updatedAt : b.doc.updatedAt || 0;
+      return tb - ta;
+    });
+  } else {
+    combined.sort((a, b) => {
+      const ta = a.type === "series" ? a.lastOpenedAt : a.doc.lastOpenedAt || a.doc.updatedAt || 0;
+      const tb = b.type === "series" ? b.lastOpenedAt : b.doc.lastOpenedAt || b.doc.updatedAt || 0;
+      return tb - ta;
+    });
+  }
+  return combined;
 }
 
 function renderLibraryContent() {
@@ -583,28 +869,71 @@ function renderLibraryContent() {
     return;
   }
 
+  const entries = buildLibraryEntries(docs);
+
   if (state.viewMode === "list") {
     els.libraryContent.innerHTML = `
       <div class="doc-list">
-        ${docs
-          .map((d) => {
-            const prog = d.numPages ? `${d.lastPage || 1} / ${d.numPages} ページ` : "ページ数未取得";
-            return `
-            <div class="doc-row" data-doc-id="${d.id}">
-              <div class="doc-row-thumb">
-                ${d.thumbnail ? `<img src="${d.thumbnail}" alt="" />` : `<span style="width:20px;height:20px;color:var(--text-tertiary);">${d.encrypted ? ICONS.lock : ICONS.doc}</span>`}
-              </div>
-              <div class="doc-row-main">
-                <div class="doc-row-title">
-                  ${d.encrypted ? `<span style="width:14px;height:14px;color:var(--warning);display:inline-flex;">${ICONS.lock}</span>` : ""}
-                  <span>${escapeHtml(d.name)}</span>
-                  ${d.favorite ? `<span style="width:14px;height:14px;color:var(--warning);display:inline-flex;">${ICONS.starFilled}</span>` : ""}
+        ${entries
+          .map((entry) => {
+            if (entry.type === "series") {
+              const allSel = entry.docs.every((d) => state.selectedIds.has(d.id));
+              const cover = entry.docs[0]?.thumbnail;
+              return `
+                <div class="doc-row ${state.selectionMode && allSel ? "selected" : ""}" data-series-open="${escapeHtml(entry.name)}">
+                  ${
+                    state.selectionMode
+                      ? `<span class="select-check">${allSel ? ICONS.check : ""}</span>`
+                      : ""
+                  }
+                  <div class="doc-row-thumb">
+                    ${cover ? `<img src="${cover}" alt="" />` : `<span style="width:20px;height:20px;color:var(--accent);">${ICONS.layers}</span>`}
+                  </div>
+                  <div class="doc-row-main">
+                    <div class="doc-row-title">
+                      <span style="width:15px;height:15px;color:var(--accent);display:inline-flex;">${ICONS.layers}</span>
+                      <span>${escapeHtml(entry.name)}</span>
+                    </div>
+                    <div class="doc-row-sub">シリーズ ・ 全 ${entry.docs.length} 冊 ・ ${formatBytes(entry.totalSize)}</div>
+                  </div>
+                  ${
+                    !state.selectionMode
+                      ? `<button type="button" class="doc-more-btn" data-series-menu="${escapeHtml(entry.name)}" aria-label="シリーズメニュー">${ICONS.more}</button>`
+                      : ""
+                  }
                 </div>
-                <div class="doc-row-sub">${prog} ・ ${formatBytes(d.size)} ・ ${formatDate(d.updatedAt)}</div>
+              `;
+            }
+
+            const d = entry.doc;
+            const selected = state.selectedIds.has(d.id);
+            const prog = d.numPages ? `${d.lastPage || 1} / ${d.numPages} ページ` : "ページ数未取得";
+            const seriesTag = !state.activeSeries && d.series ? `[${d.series}] ・ ` : "";
+            return `
+              <div class="doc-row ${state.selectionMode && selected ? "selected" : ""}" data-doc-id="${d.id}">
+                ${
+                  state.selectionMode
+                    ? `<span class="select-check">${selected ? ICONS.check : ""}</span>`
+                    : ""
+                }
+                <div class="doc-row-thumb">
+                  ${d.thumbnail ? `<img src="${d.thumbnail}" alt="" />` : `<span style="width:20px;height:20px;color:var(--text-tertiary);">${d.encrypted ? ICONS.lock : ICONS.doc}</span>`}
+                </div>
+                <div class="doc-row-main">
+                  <div class="doc-row-title">
+                    ${d.encrypted ? `<span style="width:14px;height:14px;color:var(--warning);display:inline-flex;">${ICONS.lock}</span>` : ""}
+                    <span>${escapeHtml(d.name)}</span>
+                    ${d.favorite ? `<span style="width:14px;height:14px;color:var(--warning);display:inline-flex;">${ICONS.starFilled}</span>` : ""}
+                  </div>
+                  <div class="doc-row-sub">${escapeHtml(seriesTag)}${prog} ・ ${formatBytes(d.size)} ・ ${formatDate(d.updatedAt)}</div>
+                </div>
+                ${
+                  !state.selectionMode
+                    ? `<button type="button" class="doc-more-btn" data-doc-menu="${d.id}" aria-label="操作メニュー">${ICONS.more}</button>`
+                    : ""
+                }
               </div>
-              <button type="button" class="doc-more-btn" data-doc-menu="${d.id}" aria-label="操作メニュー">${ICONS.more}</button>
-            </div>
-          `;
+            `;
           })
           .join("")}
       </div>
@@ -612,50 +941,121 @@ function renderLibraryContent() {
   } else {
     els.libraryContent.innerHTML = `
       <div class="doc-grid">
-        ${docs
-          .map((d) => {
+        ${entries
+          .map((entry) => {
+            if (entry.type === "series") {
+              const allSel = entry.docs.every((d) => state.selectedIds.has(d.id));
+              const thumbs = entry.docs.slice(0, 4);
+              const slots = [0, 1, 2, 3].map((i) => {
+                const item = thumbs[i];
+                if (!item) return `<div class="series-mini-thumb" style="opacity:0.35;"></div>`;
+                if (item.thumbnail) return `<div class="series-mini-thumb"><img src="${item.thumbnail}" alt="" /></div>`;
+                return `<div class="series-mini-thumb"><span style="width:18px;height:18px;">${ICONS.doc}</span></div>`;
+              });
+              return `
+                <article class="doc-card ${state.selectionMode && allSel ? "selected" : ""}" data-series-open="${escapeHtml(entry.name)}">
+                  <div class="series-stack-wrap">
+                    <div class="series-stack-mini-grid">${slots.join("")}</div>
+                    <span class="series-count-badge">全 ${entry.docs.length} 冊</span>
+                    ${
+                      state.selectionMode
+                        ? `<span class="select-check">${allSel ? ICONS.check : ""}</span>`
+                        : ""
+                    }
+                  </div>
+                  <div class="doc-meta">
+                    <div class="doc-info">
+                      <div class="doc-name">${escapeHtml(entry.name)}</div>
+                      <div class="doc-sub">シリーズ ・ ${formatBytes(entry.totalSize)}</div>
+                    </div>
+                    ${
+                      !state.selectionMode
+                        ? `<button type="button" class="doc-more-btn" data-series-menu="${escapeHtml(entry.name)}" aria-label="シリーズメニュー">${ICONS.more}</button>`
+                        : ""
+                    }
+                  </div>
+                </article>
+              `;
+            }
+
+            const d = entry.doc;
+            const selected = state.selectedIds.has(d.id);
             const pct = d.numPages ? Math.round(((d.lastPage || 1) / d.numPages) * 100) : 0;
             const pageLabel = d.numPages ? `${d.lastPage || 1} / ${d.numPages} P` : formatBytes(d.size);
             return `
-            <article class="doc-card" data-doc-id="${d.id}">
-              <div class="doc-thumb-wrap">
-                ${
-                  d.thumbnail
-                    ? `<img src="${d.thumbnail}" alt="${escapeHtml(d.name)}" />`
-                    : `<div class="doc-thumb-placeholder">
-                         ${d.encrypted ? ICONS.lock : ICONS.doc}
-                         <span>${d.encrypted ? "パスワード保護" : "PDF"}</span>
-                       </div>`
-                }
-                <div class="doc-badges">
-                  ${d.encrypted ? `<span class="badge-pill badge-lock">保護あり</span>` : `<span></span>`}
-                  ${d.favorite ? `<span class="badge-pill badge-fav">★</span>` : `<span></span>`}
+              <article class="doc-card ${state.selectionMode && selected ? "selected" : ""}" data-doc-id="${d.id}">
+                <div class="doc-thumb-wrap">
+                  ${
+                    d.thumbnail
+                      ? `<img src="${d.thumbnail}" alt="${escapeHtml(d.name)}" />`
+                      : `<div class="doc-thumb-placeholder">
+                           ${d.encrypted ? ICONS.lock : ICONS.doc}
+                           <span>${d.encrypted ? "パスワード保護" : "PDF"}</span>
+                         </div>`
+                  }
+                  <div class="doc-badges">
+                    ${d.encrypted ? `<span class="badge-pill badge-lock">保護あり</span>` : `<span></span>`}
+                    ${!state.selectionMode && d.favorite ? `<span class="badge-pill badge-fav">★</span>` : `<span></span>`}
+                  </div>
+                  ${
+                    state.selectionMode
+                      ? `<span class="select-check">${selected ? ICONS.check : ""}</span>`
+                      : ""
+                  }
+                  ${
+                    d.numPages > 1
+                      ? `<div class="doc-progress-track"><div class="doc-progress-fill" style="width:${pct}%"></div></div>`
+                      : ""
+                  }
                 </div>
-                ${
-                  d.numPages > 1
-                    ? `<div class="doc-progress-track"><div class="doc-progress-fill" style="width:${pct}%"></div></div>`
-                    : ""
-                }
-              </div>
-              <div class="doc-meta">
-                <div class="doc-info">
-                  <div class="doc-name">${escapeHtml(d.name)}</div>
-                  <div class="doc-sub">${pageLabel} ・ ${formatBytes(d.size)}</div>
+                <div class="doc-meta">
+                  <div class="doc-info">
+                    <div class="doc-name">${escapeHtml(d.name)}</div>
+                    <div class="doc-sub">${!state.activeSeries && d.series ? `${escapeHtml(d.series)} ・ ` : ""}${pageLabel}</div>
+                  </div>
+                  ${
+                    !state.selectionMode
+                      ? `<button type="button" class="doc-more-btn" data-doc-menu="${d.id}" aria-label="操作メニュー">${ICONS.more}</button>`
+                      : ""
+                  }
                 </div>
-                <button type="button" class="doc-more-btn" data-doc-menu="${d.id}" aria-label="操作メニュー">${ICONS.more}</button>
-              </div>
-            </article>
-          `;
+              </article>
+            `;
           })
           .join("")}
       </div>
     `;
   }
 
+  // Bind document card / row clicks
   els.libraryContent.querySelectorAll("[data-doc-id]").forEach((card) => {
     card.addEventListener("click", (e) => {
       if (e.target.closest("[data-doc-menu]")) return;
-      openDocumentInReader(card.dataset.docId);
+      if (state.selectionMode) {
+        toggleDocSelection(card.dataset.docId);
+      } else {
+        openDocumentInReader(card.dataset.docId);
+      }
+    });
+  });
+
+  // Bind series card / row clicks
+  els.libraryContent.querySelectorAll("[data-series-open]").forEach((card) => {
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-series-menu]")) return;
+      const seriesName = card.dataset.seriesOpen;
+      if (state.selectionMode) {
+        const groupDocs = state.documents.filter((d) => (d.series || "").trim() === seriesName);
+        const allSelected = groupDocs.every((d) => state.selectedIds.has(d.id));
+        groupDocs.forEach((d) => {
+          if (allSelected) state.selectedIds.delete(d.id);
+          else state.selectedIds.add(d.id);
+        });
+        renderLibraryContent();
+        renderSelectionActionBar();
+      } else {
+        openSeriesView(seriesName);
+      }
     });
   });
 
@@ -663,6 +1063,264 @@ function renderLibraryContent() {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       openDocActionSheet(btn.dataset.docMenu);
+    });
+  });
+
+  els.libraryContent.querySelectorAll("[data-series-menu]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openSeriesActionSheet(btn.dataset.seriesMenu);
+    });
+  });
+}
+
+/* ==========================================================================
+   SERIES & DELETE MODALS
+   ========================================================================== */
+function openSeriesPickerModal(docIds, initialSeries = "") {
+  const existingSeries = getAllSeriesList();
+  let selectedName = initialSeries;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--accent);display:inline-flex;width:20px;height:20px;">${ICONS.layers}</span>
+          <h2>シリーズを設定（${docIds.length} 件）</h2>
+        </div>
+        <button class="icon-btn subtle" id="sp-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="ios-group">
+          <div class="ios-group-title">シリーズ名を入力</div>
+          <div class="ios-group-card">
+            <div class="ios-row vertical">
+              <input id="sp-input" class="ios-input" type="text" placeholder="例：ワンピース、英語テキストなど" value="${escapeHtml(selectedName)}" autocomplete="off" />
+              <span class="ios-row-desc">同じシリーズ名を設定すると、ライブラリで1つのシリーズにまとまります。</span>
+            </div>
+          </div>
+        </div>
+
+        ${
+          existingSeries.length
+            ? `
+          <div class="ios-group">
+            <div class="ios-group-title">既存のシリーズから選ぶ</div>
+            <div class="series-chip-list" id="sp-chips">
+              ${existingSeries
+                .map(
+                  (s) => `
+                <button type="button" class="series-chip ${selectedName === s.name ? "active" : ""}" data-chip="${escapeHtml(s.name)}">
+                  <span>${escapeHtml(s.name)}</span>
+                  <span style="font-size:11.5px;color:var(--text-tertiary);">(${s.count})</span>
+                </button>
+              `
+                )
+                .join("")}
+            </div>
+          </div>`
+            : ""
+        }
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button type="button" class="secondary-btn" id="sp-clear" style="color:var(--danger);">シリーズから外す</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="secondary-btn" id="sp-cancel">キャンセル</button>
+          <button type="button" class="primary-btn" id="sp-save">保存</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const input = backdrop.querySelector("#sp-input");
+  setTimeout(() => input.focus(), 40);
+
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#sp-close").addEventListener("click", close);
+  backdrop.querySelector("#sp-cancel").addEventListener("click", close);
+
+  backdrop.querySelectorAll("[data-chip]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      input.value = chip.dataset.chip;
+      backdrop.querySelectorAll("[data-chip]").forEach((c) => {
+        c.classList.toggle("active", c.dataset.chip === input.value);
+      });
+    });
+  });
+
+  const applySeries = async (seriesValue) => {
+    const clean = (seriesValue || "").trim();
+    for (const id of docIds) {
+      await updateDocumentMeta(id, { series: clean });
+      const openTab = state.tabs.find((t) => t.docId === id);
+      if (openTab) openTab.meta.series = clean;
+    }
+    close();
+    if (state.selectionMode) setSelectionMode(false);
+    await refreshLibrary();
+    showToast(
+      clean
+        ? `${docIds.length} 件をシリーズ「${clean}」にまとめました`
+        : `${docIds.length} 件のシリーズ設定を解除しました`
+    );
+  };
+
+  backdrop.querySelector("#sp-clear").addEventListener("click", () => applySeries(""));
+  backdrop.querySelector("#sp-save").addEventListener("click", () => applySeries(input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applySeries(input.value);
+    if (e.key === "Escape") close();
+  });
+}
+
+async function renameSeries(oldName) {
+  const next = window.prompt("新しいシリーズ名を入力してください", oldName);
+  if (!next || !next.trim() || next.trim() === oldName) return;
+  const newName = next.trim();
+  const docs = state.documents.filter((d) => (d.series || "").trim() === oldName);
+  for (const d of docs) {
+    await updateDocumentMeta(d.id, { series: newName });
+    const openTab = state.tabs.find((t) => t.docId === d.id);
+    if (openTab) openTab.meta.series = newName;
+  }
+  if (state.activeSeries === oldName) state.activeSeries = newName;
+  await refreshLibrary();
+  showToast(`シリーズ名を「${newName}」に変更しました`);
+}
+
+async function ungroupSeries(seriesName) {
+  const docs = state.documents.filter((d) => (d.series || "").trim() === seriesName);
+  if (!docs.length) return;
+  if (!window.confirm(`シリーズ「${seriesName}」を解除しますか？\n（中のPDF ${docs.length} 冊は削除されずライブラリに残ります）`)) {
+    return;
+  }
+  for (const d of docs) {
+    await updateDocumentMeta(d.id, { series: "" });
+    const openTab = state.tabs.find((t) => t.docId === d.id);
+    if (openTab) openTab.meta.series = "";
+  }
+  if (state.activeSeries === seriesName) {
+    state.activeSeries = null;
+    state.filter = "all";
+  }
+  await refreshLibrary();
+  showToast(`シリーズ「${seriesName}」を解除しました`);
+}
+
+function confirmDeleteDocuments(docIds, customTitle = null) {
+  const targets = docIds
+    .map((id) => state.documents.find((d) => d.id === id))
+    .filter(Boolean);
+  if (!targets.length) return;
+
+  const title =
+    customTitle ||
+    (targets.length === 1
+      ? `「${targets[0].name}」を削除しますか？`
+      : `選択した ${targets.length} 件のPDFを削除しますか？`);
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--danger);display:inline-flex;width:20px;height:20px;">${ICONS.trash}</span>
+          <h2>PDFの削除</h2>
+        </div>
+        <button class="icon-btn subtle" id="del-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:15px;font-weight:600;">${escapeHtml(title)}</div>
+        <div class="status-banner danger" style="font-size:13px;">
+          <span>ライブラリから完全に削除され、元に戻せません（iPadの「ファイル」アプリ内の元ファイルは消えません）。</span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="secondary-btn" id="del-cancel">キャンセル</button>
+        <button type="button" class="primary-btn danger" id="del-confirm">削除する</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#del-close").addEventListener("click", close);
+  backdrop.querySelector("#del-cancel").addEventListener("click", close);
+
+  backdrop.querySelector("#del-confirm").addEventListener("click", async () => {
+    close();
+    for (const doc of targets) {
+      await closeTab(doc.id, false);
+      await deleteDocument(doc.id);
+      state.selectedIds.delete(doc.id);
+    }
+    if (state.selectionMode && state.selectedIds.size === 0) {
+      state.selectionMode = false;
+    }
+    await refreshLibrary();
+    showToast(
+      targets.length === 1
+        ? `「${targets[0].name}」を削除しました`
+        : `${targets.length} 件のPDFを削除しました`
+    );
+  });
+}
+
+function openSeriesActionSheet(seriesName) {
+  const docs = state.documents.filter((d) => (d.series || "").trim() === seriesName);
+  if (!docs.length) return;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(seriesName)}（全 ${docs.length} 冊）</h2>
+        <button class="icon-btn subtle" id="sact-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body" style="padding:12px;">
+        <div class="ios-group-card">
+          <div class="action-menu-list">
+            <button class="action-menu-item" data-sact="open"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.layers}</span><span>シリーズを開く</span></button>
+            <button class="action-menu-item" data-sact="rename"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.edit}</span><span>シリーズ名を変更</span></button>
+            <button class="action-menu-item" data-sact="ungroup"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.folder}</span><span>シリーズを解除（PDFは残す）</span></button>
+            <button class="action-menu-item danger" data-sact="delete"><span style="width:19px;height:19px;">${ICONS.trash}</span><span>シリーズ内の全 ${docs.length} 冊を削除</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#sact-close").addEventListener("click", close);
+
+  backdrop.querySelectorAll("[data-sact]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.sact;
+      close();
+      if (act === "open") openSeriesView(seriesName);
+      else if (act === "rename") renameSeries(seriesName);
+      else if (act === "ungroup") ungroupSeries(seriesName);
+      else if (act === "delete") {
+        confirmDeleteDocuments(
+          docs.map((d) => d.id),
+          `シリーズ「${seriesName}」内の全 ${docs.length} 冊を削除しますか？`
+        );
+      }
     });
   });
 }
@@ -683,6 +1341,7 @@ function openDocActionSheet(docId) {
         <div class="ios-group-card">
           <div class="action-menu-list">
             <button class="action-menu-item" data-act="open"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.doc}</span><span>リーダーで開く</span></button>
+            <button class="action-menu-item" data-act="series"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.layers}</span><span>${doc.series ? `シリーズ変更（現在: ${escapeHtml(doc.series)}）` : "シリーズに追加"}</span></button>
             <button class="action-menu-item" data-act="security"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.shieldLock}</span><span>セキュリティ設定を変更</span></button>
             <button class="action-menu-item" data-act="favorite"><span style="width:19px;height:19px;color:var(--warning);">${doc.favorite ? ICONS.starFilled : ICONS.star}</span><span>${doc.favorite ? "お気に入りを解除" : "お気に入りに追加"}</span></button>
             <button class="action-menu-item" data-act="rename"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.edit}</span><span>名前を変更</span></button>
@@ -708,6 +1367,8 @@ function openDocActionSheet(docId) {
 
       if (act === "open") {
         openDocumentInReader(docId);
+      } else if (act === "series") {
+        openSeriesPickerModal([docId], doc.series || "");
       } else if (act === "security") {
         const bytes = await getDocumentBytes(docId);
         if (!bytes) return showToast("ファイルが見つかりません", "error");
@@ -734,12 +1395,7 @@ function openDocActionSheet(docId) {
         const bytes = await getDocumentBytes(docId);
         if (bytes) exportPdfFile(bytes, doc.name);
       } else if (act === "delete") {
-        if (window.confirm(`「${doc.name}」をライブラリから削除しますか？`)) {
-          await closeTab(docId, false);
-          await deleteDocument(docId);
-          await refreshLibrary();
-          showToast("削除しました");
-        }
+        confirmDeleteDocuments([docId]);
       }
     });
   });
@@ -1711,6 +2367,17 @@ function bindEvents() {
     state.sortBy = e.target.value;
     savePrefs({ sortBy: state.sortBy });
     renderLibraryContent();
+  });
+
+  els.btnGroupSeries.addEventListener("click", () => {
+    state.groupBySeries = !state.groupBySeries;
+    savePrefs({ groupBySeries: state.groupBySeries });
+    updateLibraryToolbarControls();
+    renderLibraryContent();
+  });
+
+  els.btnSelectMode.addEventListener("click", () => {
+    setSelectionMode(!state.selectionMode);
   });
 
   const setViewMode = (mode) => {

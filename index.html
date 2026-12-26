@@ -31,13 +31,18 @@
             <img src="./icons/icon.svg" alt="PDF Viewer" />
             <div>
               <div class="brand-title">PDF Viewer</div>
-              <div class="brand-sub" id="app-version-label">Reader &amp; Security · v1.1.0</div>
+              <div class="brand-sub" id="app-version-label">Reader &amp; Security · v1.2.0</div>
             </div>
           </div>
 
           <div>
             <div class="sidebar-section-title">ライブラリ</div>
             <nav class="sidebar-nav" id="sidebar-nav"></nav>
+          </div>
+
+          <div id="sidebar-series-section">
+            <div class="sidebar-section-title">シリーズ</div>
+            <nav class="sidebar-nav" id="sidebar-series-nav"></nav>
           </div>
 
           <div>
@@ -77,6 +82,10 @@
                 <option value="name">名前順</option>
               </select>
 
+              <button type="button" id="btn-group-series" class="pill-toggle-btn active" title="シリーズごとにまとめて表示"></button>
+
+              <button type="button" id="btn-select-mode" class="pill-toggle-btn" title="複数選択してシリーズ設定や削除"></button>
+
               <div class="segmented" role="group" aria-label="表示形式">
                 <button type="button" id="btn-view-grid" class="active" aria-label="グリッド表示"></button>
                 <button type="button" id="btn-view-list" aria-label="リスト表示"></button>
@@ -86,9 +95,13 @@
             </div>
           </header>
 
+          <div id="series-header-bar" class="series-header-bar hidden"></div>
+
           <div id="resume-tabs-bar" class="resume-tabs-bar hidden"></div>
 
           <div id="library-content" class="library-content"></div>
+
+          <div id="selection-action-bar" class="selection-action-bar hidden"></div>
         </main>
       </div>
     </section>
