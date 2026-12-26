@@ -64,7 +64,9 @@ export async function openSecurityModal({
 
   document.body.appendChild(backdrop);
 
+  let busy = false;
   const close = () => {
+    if (busy) return;
     document.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };
@@ -95,7 +97,6 @@ export async function openSecurityModal({
   }
 
   let activeTab = "protect"; // protect | decrypt
-  let busy = false;
   let errorMsg = "";
 
   // If the session password only matched the user password (not owner), don't pre-fill it

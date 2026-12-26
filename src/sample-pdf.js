@@ -108,7 +108,7 @@ function pageContent(badge, title, subtitle, paragraphs, pageNum) {
 
   // Footer
   lines.push("0.88 0.88 0.90 rg 56 68 483 1 re f");
-  lines.push(`BT /F1 10 Tf 0.55 0.55 0.58 rg 56 48 Td (PDF Viewer Sample Guide — 100% Local Processing) Tj ET`);
+  lines.push(`BT /F1 10 Tf 0.55 0.55 0.58 rg 56 48 Td (PDF Viewer Sample Guide - 100% Local Processing) Tj ET`);
   lines.push(`BT /F2 10 Tf 0.55 0.55 0.58 rg 500 48 Td (Page ${pageNum} / 4) Tj ET`);
 
   return lines.join("\n");
@@ -117,7 +117,7 @@ function pageContent(badge, title, subtitle, paragraphs, pageNum) {
 export function createSamplePdfBytes() {
   return buildPdf([
     pageContent(
-      "CHAPTER 1 — QUICK START",
+      "CHAPTER 1 - QUICK START",
       "Welcome to PDF Viewer",
       "iPadOS-inspired Reader & Local PDF Security Manager",
       [
@@ -133,7 +133,7 @@ export function createSamplePdfBytes() {
       1
     ),
     pageContent(
-      "CHAPTER 2 — READING EXPERIENCE",
+      "CHAPTER 2 - READING EXPERIENCE",
       "Reading Modes & Navigation",
       "Designed for long-form books, technical docs, and manga on iPad",
       [
@@ -149,9 +149,9 @@ export function createSamplePdfBytes() {
       2
     ),
     pageContent(
-      "CHAPTER 3 — SECURITY",
+      "CHAPTER 3 - SECURITY",
       "Local PDF Security (AES-256)",
-      "Powered by qpdf WebAssembly — Zero server uploads",
+      "Powered by qpdf WebAssembly - Zero server uploads",
       [
         "Tap the Shield / Lock icon in the top toolbar to inspect or update security:",
         "",
@@ -166,14 +166,14 @@ export function createSamplePdfBytes() {
       3
     ),
     pageContent(
-      "CHAPTER 4 — IPADOS PWA",
+      "CHAPTER 4 - IPADOS PWA",
       "Offline PWA on iPad",
       "Add to Home Screen in Safari for a native full-screen experience",
       [
         "How to install on iPad:",
         "1. Open the hosted URL in iPad Safari.",
         "2. Tap the Share button and choose 'Add to Home Screen'.",
-        "3. Launch from the Home Screen icon — works completely offline!",
+        "3. Launch from the Home Screen icon - works completely offline!",
         "",
         "All PDFs added to your library stay inside your iPad's IndexedDB storage",
         "and are never uploaded to any external server.",

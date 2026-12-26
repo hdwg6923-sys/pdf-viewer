@@ -2,7 +2,7 @@
 // Network-first for app shell (HTML/JS/CSS) when online, Cache-first for heavy vendor binaries & Japanese CMaps.
 // Waits for explicit SKIP_WAITING message so active user sessions are never forcibly reloaded mid-task.
 
-const CACHE_NAME = "ipad-pdf-viewer-v1.6.0";
+const CACHE_NAME = "ipad-pdf-viewer-v1.7.0";
 
 const CORE_ASSETS = [
   "./",
@@ -45,6 +45,21 @@ const CORE_ASSETS = [
   "./vendor/pdfjs/cmaps/EUC-V.bcmap",
   "./vendor/pdfjs/cmaps/H.bcmap",
   "./vendor/pdfjs/cmaps/V.bcmap",
+  // Standard PDF 14 fallback fonts for offline rendering
+  "./vendor/pdfjs/standard_fonts/FoxitDingbats.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitFixed.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitFixedBold.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitFixedBoldItalic.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitFixedItalic.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitSerif.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitSerifBold.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitSerifBoldItalic.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitSerifItalic.pfb",
+  "./vendor/pdfjs/standard_fonts/FoxitSymbol.pfb",
+  "./vendor/pdfjs/standard_fonts/LiberationSans-Bold.ttf",
+  "./vendor/pdfjs/standard_fonts/LiberationSans-BoldItalic.ttf",
+  "./vendor/pdfjs/standard_fonts/LiberationSans-Italic.ttf",
+  "./vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf",
 ];
 
 self.addEventListener("install", (event) => {
@@ -104,23 +119,29 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // App shell (HTML / JS / CSS / manifest): Network-First with offline Cache fallback
+  // App shell (HTML / JS / CSS / manifest): Network-First with 3s timeout & offline Cache fallback
   event.respondWith(
-    fetch(req, { cache: "no-cache" })
-      .then((resp) => {
+    (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      try {
+        const resp = await fetch(req, { cache: "no-cache", signal: controller.signal });
+        clearTimeout(timer);
         if (resp && resp.status === 200) {
           const clone = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return resp;
-      })
-      .catch(async () => {
+      } catch {
+        clearTimeout(timer);
         const matched = await caches.match(req, { ignoreSearch: true });
         if (matched) return matched;
         if (req.mode === "navigate") {
-          return caches.match("./index.html");
+          const fallback = await caches.match("./index.html");
+          if (fallback) return fallback;
         }
-        return undefined;
-      })
+        return Response.error();
+      }
+    })()
   );
 });

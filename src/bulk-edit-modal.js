@@ -31,8 +31,10 @@ function computeRenamedName(originalName, index, total, renameCfg, seriesFallbac
     return ensurePdfExt(replaced || base);
   }
   if (renameCfg.mode === "sequence") {
-    const startNum = Math.max(0, parseInt(renameCfg.startNum, 10) || 1);
-    const padWidth = Math.max(1, Math.min(4, parseInt(renameCfg.padWidth, 10) || 2));
+    const parsedStart = parseInt(renameCfg.startNum, 10);
+    const startNum = Number.isNaN(parsedStart) ? 1 : Math.max(0, parsedStart);
+    const parsedPad = parseInt(renameCfg.padWidth, 10);
+    const padWidth = Number.isNaN(parsedPad) ? 2 : Math.max(1, Math.min(4, parsedPad));
     const numStr = String(startNum + index).padStart(padWidth, "0");
     const label = (renameCfg.seqPrefix || seriesFallback || "Book").trim();
     const unit = renameCfg.seqSuffix ?? "";
@@ -667,15 +669,40 @@ export function openBulkEditModal({
     }
 
     busy = false;
-    close();
 
     let summary = `${okCount} 冊のセキュリティを一括更新しました`;
     if (skipCount > 0) summary += `（保護なし ${skipCount} 冊スキップ）`;
     if (failCount > 0) summary += `（${failCount} 冊失敗）`;
-    await onComplete?.(summary, failCount > 0 && okCount === 0 ? "error" : "info");
+
     if (errors.length) {
-      console.warn("Bulk security errors:", errors);
+      // Show detailed error list in-modal so iPad users can inspect which files failed and why
+      bodyEl.innerHTML = `
+        <div class="status-banner ${okCount > 0 ? "warning" : "danger"}">
+          <span>${escapeHtml(summary)}</span>
+        </div>
+        <div class="ios-group">
+          <div class="ios-group-title">失敗したファイルの詳細（${errors.length} 件）</div>
+          <div class="ios-group-card">
+            ${errors
+              .map(
+                (msg) => `
+              <div class="ios-row vertical" style="gap:2px;">
+                <span style="font-size:13px;color:var(--danger);word-break:break-word;">${escapeHtml(msg)}</span>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </div>
+      `;
+      footerEl.innerHTML = `<button type="button" class="primary-btn" id="bulk-err-done">閉じる</button>`;
+      footerEl.querySelector("#bulk-err-done").addEventListener("click", close);
+      await onComplete?.(summary, okCount === 0 ? "error" : "info");
+      return;
     }
+
+    close();
+    await onComplete?.(summary, "info");
   }
 
   render();

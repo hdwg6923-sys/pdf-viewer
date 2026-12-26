@@ -23,7 +23,10 @@ function openDB() {
       }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
   return dbPromise;
 }
@@ -100,16 +103,24 @@ export async function saveDocument(meta, bytes) {
   });
 }
 
-export async function updateDocumentMeta(id, patch) {
-  const existing = await getDocumentMeta(id);
-  if (!existing) return null;
-  const updated = { ...existing, ...patch, updatedAt: Date.now() };
+export async function updateDocumentMeta(id, patch, { touchUpdatedAt = true } = {}) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_META, "readwrite");
-    tx.objectStore(STORE_META).put(updated);
+    const store = tx.objectStore(STORE_META);
+    const getReq = store.get(id);
+    let updated = null;
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (!existing) return;
+      updated = touchUpdatedAt
+        ? { ...existing, ...patch, updatedAt: Date.now() }
+        : { ...existing, ...patch };
+      store.put(updated);
+    };
     tx.oncomplete = () => resolve(updated);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(wrapStorageError(tx.error));
+    tx.onabort = () => reject(wrapStorageError(tx.error));
   });
 }
 

@@ -26,12 +26,14 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.7.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
 let draggedDocId = null;
 const pendingPageSaves = new Map(); // docId -> { page, numPages, timer }
+const openingDocIds = new Set(); // guards against duplicate tabs on double-tap
+let docSearchToken = 0;
 
 function loadPrefs() {
   try {
@@ -504,7 +506,6 @@ async function forceRefreshAppCache() {
   }
   showToast("最新バージョンを確認中...");
   try {
-    // Verify actual network reachability before clearing any offline caches
     const probe = await fetch("./sw.js", { cache: "no-store" });
     if (!probe.ok) throw new Error("unreachable");
   } catch {
@@ -512,20 +513,17 @@ async function forceRefreshAppCache() {
     return;
   }
 
+  let updated = false;
   try {
-    if ("caches" in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
     if ("serviceWorker" in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
       for (const reg of regs) {
+        // Check for a new Service Worker WITHOUT wiping existing offline caches first
         await reg.update().catch(() => {});
-        // If a new SW is installing right now, wait briefly for it to reach waiting state
         if (reg.installing) {
           await new Promise((resolve) => {
             const sw = reg.installing;
-            const timer = setTimeout(resolve, 4000);
+            const timer = setTimeout(resolve, 6000);
             sw.addEventListener("statechange", () => {
               if (sw.state === "installed" || sw.state === "redundant") {
                 clearTimeout(timer);
@@ -535,8 +533,9 @@ async function forceRefreshAppCache() {
           });
         }
         if (reg.waiting) {
+          updated = true;
           await new Promise((resolve) => {
-            const timer = setTimeout(resolve, 2500);
+            const timer = setTimeout(resolve, 3000);
             navigator.serviceWorker.addEventListener(
               "controllerchange",
               () => {
@@ -553,7 +552,12 @@ async function forceRefreshAppCache() {
   } catch {
     // ignore
   }
-  window.location.reload();
+
+  if (updated) {
+    window.location.reload();
+  } else {
+    showToast(`すでに最新バージョンです (v${APP_VERSION})`);
+  }
 }
 
 /* ==========================================================================
@@ -936,7 +940,7 @@ async function addPdfBytesToLibrary(name, bytes, extraMeta = {}) {
     thumbnail,
     createdAt: now,
     updatedAt: now,
-    lastOpenedAt: now,
+    lastOpenedAt: 0,
     ...extraMeta,
   };
   delete meta._sessionPassword;
@@ -1027,10 +1031,18 @@ function getFilteredDocuments() {
     );
   }
 
-  if (state.activeSeries || state.sortBy === "name") {
+  if (state.sortBy === "name") {
     docs.sort((a, b) => nameCollator.compare(a.name || "", b.name || ""));
   } else if (state.sortBy === "updated") {
     docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } else if (state.activeSeries) {
+    // In a series, default to natural volume order unless user explicitly picked another sort
+    docs.sort((a, b) => {
+      const ao = a.lastOpenedAt || 0;
+      const bo = b.lastOpenedAt || 0;
+      if (ao !== bo) return bo - ao;
+      return nameCollator.compare(a.name || "", b.name || "");
+    });
   } else {
     docs.sort(
       (a, b) => (b.lastOpenedAt || b.updatedAt || 0) - (a.lastOpenedAt || a.updatedAt || 0)
@@ -1197,12 +1209,13 @@ function renderSelectionActionBar() {
 
 function renderSidebar() {
   const allCount = state.documents.length;
+  const recentCount = Math.min(state.documents.filter((d) => d.lastOpenedAt > 0).length, 20);
   const favCount = state.documents.filter((d) => d.favorite).length;
   const encCount = state.documents.filter((d) => d.encrypted).length;
 
   const items = [
     { key: "all", label: "すべての書類", icon: ICONS.folder, count: allCount },
-    { key: "recent", label: "最近読んだ本", icon: ICONS.clock, count: Math.min(allCount, 20) },
+    { key: "recent", label: "最近読んだ本", icon: ICONS.clock, count: recentCount },
     { key: "favorites", label: "お気に入り", icon: ICONS.star, count: favCount },
     { key: "encrypted", label: "保護されたPDF", icon: ICONS.lock, count: encCount },
   ];
@@ -1353,8 +1366,8 @@ function buildLibraryEntries(docs) {
     });
   } else {
     combined.sort((a, b) => {
-      const ta = a.type === "series" ? a.lastOpenedAt : a.doc.lastOpenedAt || a.doc.updatedAt || 0;
-      const tb = b.type === "series" ? b.lastOpenedAt : b.doc.lastOpenedAt || b.doc.updatedAt || 0;
+      const ta = a.type === "series" ? a.lastOpenedAt || a.updatedAt || 0 : a.doc.lastOpenedAt || a.doc.updatedAt || 0;
+      const tb = b.type === "series" ? b.lastOpenedAt || b.updatedAt || 0 : b.doc.lastOpenedAt || b.doc.updatedAt || 0;
       return tb - ta;
     });
   }
@@ -2005,7 +2018,11 @@ async function flushPendingPageSave(docId = null) {
     clearTimeout(entry.timer);
     pendingPageSaves.delete(id);
     tasks.push(
-      updateDocumentMeta(id, { lastPage: entry.page, numPages: entry.numPages }).catch(() => {})
+      updateDocumentMeta(
+        id,
+        { lastPage: entry.page, numPages: entry.numPages },
+        { touchUpdatedAt: false }
+      ).catch(() => {})
     );
   }
   if (tasks.length) await Promise.all(tasks);
@@ -2016,7 +2033,9 @@ function schedulePageSave(docId, page, numPages) {
   if (prev) clearTimeout(prev.timer);
   const timer = setTimeout(() => {
     pendingPageSaves.delete(docId);
-    updateDocumentMeta(docId, { lastPage: page, numPages }).catch(() => {});
+    updateDocumentMeta(docId, { lastPage: page, numPages }, { touchUpdatedAt: false }).catch(
+      () => {}
+    );
   }, 300);
   pendingPageSaves.set(docId, { page, numPages, timer });
 }
@@ -2129,7 +2148,8 @@ function showReaderView() {
   syncTopEdgeColor();
 }
 
-async function openDocumentInReader(docId) {
+async function openDocumentInReader(docId, initialPassword = "") {
+  if (openingDocIds.has(docId)) return;
   const existing = state.tabs.find((t) => t.docId === docId);
   if (existing) {
     await switchToTab(docId);
@@ -2137,59 +2157,65 @@ async function openDocumentInReader(docId) {
     return;
   }
 
-  const meta = await getDocumentMeta(docId);
-  const bytes = await getDocumentBytes(docId);
-  if (!meta || !bytes) {
-    showToast("PDFデータの読み込みに失敗しました", "error");
-    return;
-  }
+  openingDocIds.add(docId);
+  try {
+    const meta = await getDocumentMeta(docId);
+    const bytes = await getDocumentBytes(docId);
+    if (!meta || !bytes) {
+      showToast("PDFデータの読み込みに失敗しました", "error");
+      return;
+    }
 
-  let password = "";
-  let pdfDoc = null;
-  let errorHint = "";
+    let password = initialPassword || "";
+    let pdfDoc = null;
+    let errorHint = "";
 
-  while (!pdfDoc) {
-    try {
-      pdfDoc = await openPdfDocument(bytes, password);
-    } catch (err) {
-      if (err?.name === "PasswordException") {
-        const entered = await promptPasswordModal(meta.name, errorHint);
-        if (entered === null) return; // cancelled
-        password = entered;
-        errorHint = "パスワードが正しくありません。もう一度お試しください。";
-      } else {
-        console.error(err);
-        showToast("このPDFを開けませんでした（破損している可能性があります）", "error");
-        return;
+    while (!pdfDoc) {
+      try {
+        pdfDoc = await openPdfDocument(bytes, password);
+      } catch (err) {
+        if (err?.name === "PasswordException") {
+          const entered = await promptPasswordModal(meta.name, errorHint);
+          if (entered === null) return; // cancelled
+          password = entered;
+          errorHint = "パスワードが正しくありません。もう一度お試しください。";
+        } else {
+          console.error(err);
+          showToast("このPDFを開けませんでした（破損している可能性があります）", "error");
+          return;
+        }
       }
     }
-  }
 
-  // Update metadata (page count, lastOpenedAt, thumbnail if missing)
-  const patch = { numPages: pdfDoc.numPages, lastOpenedAt: Date.now() };
-  if (password) patch.encrypted = true;
-  if (!meta.thumbnail) {
-    try {
-      const thumb = await renderFirstPageThumbnail(bytes, password);
-      if (thumb.thumbnail) patch.thumbnail = thumb.thumbnail;
-    } catch {
-      // ignore
+    // Update metadata (page count, lastOpenedAt, thumbnail if missing) without bumping updatedAt
+    const patch = { numPages: pdfDoc.numPages, lastOpenedAt: Date.now() };
+    if (password) patch.encrypted = true;
+    if (!meta.thumbnail) {
+      try {
+        const thumb = await renderFirstPageThumbnail(bytes, password);
+        if (thumb.thumbnail) patch.thumbnail = thumb.thumbnail;
+      } catch {
+        // ignore
+      }
     }
-  }
-  const updatedMeta = (await updateDocumentMeta(docId, patch)) || { ...meta, ...patch };
+    const updatedMeta =
+      (await updateDocumentMeta(docId, patch, { touchUpdatedAt: false })) || { ...meta, ...patch };
 
-  const tab = {
-    docId,
-    meta: updatedMeta,
-    pdfDoc,
-    password,
-    page: Math.max(1, Math.min(updatedMeta.lastPage || 1, pdfDoc.numPages)),
-    zoom: 1.0,
-    outline: null,
-  };
-  state.tabs.push(tab);
-  await switchToTab(docId);
-  showReaderView();
+    const tab = {
+      docId,
+      meta: updatedMeta,
+      pdfDoc,
+      password,
+      page: Math.max(1, Math.min(updatedMeta.lastPage || 1, pdfDoc.numPages)),
+      zoom: 1.0,
+      outline: null,
+    };
+    state.tabs.push(tab);
+    await switchToTab(docId);
+    showReaderView();
+  } finally {
+    openingDocIds.delete(docId);
+  }
 }
 
 async function switchToTab(docId) {
@@ -2200,6 +2226,7 @@ async function switchToTab(docId) {
   if (!tab) return;
 
   state.activeTabId = docId;
+  docSearchToken++;
   state.docSearchQuery = "";
   state.docSearchResults = [];
   closePopovers();
@@ -2326,11 +2353,12 @@ function openSecurityFlow(docMeta, bytes, sessionPassword = "") {
         const created = await addPdfBytesToLibrary(copyName, newBytes, {
           _sessionPassword: newOpenPassword,
           encrypted,
+          series: docMeta.series || "",
         });
         await refreshLibrary();
         showToast(`別名コピー「${created.name}」を保存しました`);
         if (state.view === "reader") {
-          await openDocumentInReader(created.id);
+          await openDocumentInReader(created.id, newOpenPassword);
         }
         return;
       }
@@ -2777,6 +2805,7 @@ function renderSearchPopover() {
   };
 
   const runSearch = async () => {
+    const token = ++docSearchToken;
     state.docSearchQuery = input.value;
     if (!state.docSearchQuery.trim()) {
       state.docSearchResults = [];
@@ -2785,7 +2814,13 @@ function renderSearchPopover() {
     }
     statusEl.textContent = "検索中...";
     listEl.innerHTML = "";
-    state.docSearchResults = await readerController.searchText(state.docSearchQuery);
+    const results = await readerController.searchText(
+      state.docSearchQuery,
+      80,
+      () => token !== docSearchToken
+    );
+    if (token !== docSearchToken) return;
+    state.docSearchResults = results;
     paintResults();
   };
 
@@ -2836,7 +2871,9 @@ function setupReaderInteractions() {
         pinchStartZoom = tab.zoom || 1.0;
         pinchPreviewRatio = 1.0;
         lastTouchMoveAt = Date.now();
-        els.readerStage.style.transformOrigin = "center top";
+        const originX = els.readerViewport.scrollLeft + els.readerViewport.clientWidth / 2;
+        const originY = els.readerViewport.scrollTop + els.readerViewport.clientHeight / 2;
+        els.readerStage.style.transformOrigin = `${Math.round(originX)}px ${Math.round(originY)}px`;
         return;
       }
       if (e.touches.length !== 1) return;

@@ -258,7 +258,8 @@ async function getPasswordMode(inputBytes, password, { checkRequiresOpen = true 
 self.onmessage = async (event) => {
   const { id, action, payload } = event.data;
   try {
-    const inputBytes = new Uint8Array(payload.bytes);
+    const inputBytes =
+      payload.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload.bytes);
 
     if (action === "inspect") {
       const info = await getPasswordMode(inputBytes, payload.password || "");

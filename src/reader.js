@@ -256,12 +256,19 @@ export class PdfReaderController {
       row.className = `spread-row ${this.settings.direction === "rtl" ? "rtl" : ""}`;
       this.stageEl.appendChild(row);
 
-      for (const { pageNum, vp: pVp } of pageVps) {
+      // Append all spread page wrappers up front to avoid layout jump, then render in parallel
+      const targets = pageVps.map(({ pageNum, vp: pVp }) => {
         const wrapper = this.createPageWrapper(pageNum, pVp.width * scale, pVp.height * scale);
         row.appendChild(wrapper);
-        await this.renderPageIntoWrapper(pageNum, wrapper, scale, token);
-        if (token !== this.renderToken) return;
-      }
+        return { pageNum, wrapper };
+      });
+
+      await Promise.all(
+        targets.map(({ pageNum, wrapper }) =>
+          this.renderPageIntoWrapper(pageNum, wrapper, scale, token)
+        )
+      );
+      if (token !== this.renderToken) return;
 
       this.callbacks.onZoomChange?.(scale);
     }
@@ -413,7 +420,17 @@ export class PdfReaderController {
     if (this.settings.layout !== "continuous" || !this.pdfDoc) return;
     clearTimeout(this.scrollSyncTimer);
     this.scrollSyncTimer = setTimeout(() => {
-      const vpRect = this.viewportEl.getBoundingClientRect();
+      const vp = this.viewportEl;
+      // Snap to last page when scrolled to the bottom
+      if (vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 24) {
+        if (this.numPages !== this.currentPage) {
+          this.currentPage = this.numPages;
+          this.callbacks.onPageChange?.(this.currentPage, this.numPages);
+        }
+        return;
+      }
+
+      const vpRect = vp.getBoundingClientRect();
       const midY = vpRect.top + vpRect.height * 0.35;
       let bestPage = this.currentPage;
       let bestDist = Infinity;
@@ -421,7 +438,12 @@ export class PdfReaderController {
       const wrappers = this.stageEl.querySelectorAll(".pdf-page-wrapper");
       for (const el of wrappers) {
         const rect = el.getBoundingClientRect();
-        const dist = Math.abs(rect.top - midY);
+        if (rect.top <= midY && rect.bottom >= midY) {
+          bestPage = Number(el.dataset.page);
+          break;
+        }
+        const center = (rect.top + rect.bottom) / 2;
+        const dist = Math.abs(center - midY);
         if (dist < bestDist) {
           bestDist = dist;
           bestPage = Number(el.dataset.page);
@@ -480,18 +502,36 @@ export class PdfReaderController {
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
   }
 
-  async searchText(query, maxHits = 80) {
+  async searchText(query, maxHits = 80, isCancelled = null) {
     if (!this.pdfDoc) return [];
     const q = query.trim().toLowerCase();
     if (!q) return [];
 
+    const isLatinWordChar = (ch) => /[A-Za-z0-9]/.test(ch);
+
     const hits = [];
     for (let p = 1; p <= this.numPages; p++) {
+      if (isCancelled?.()) return [];
       let text = this.textCache.get(p);
       if (text === undefined) {
         const page = await this.pdfDoc.getPage(p);
+        if (isCancelled?.()) return [];
         const content = await page.getTextContent();
-        text = content.items.map((it) => it.str || "").join(" ").replace(/\s+/g, " ");
+        // Join PDF text items without inserting artificial spaces between Japanese/CJK glyphs
+        let buf = "";
+        for (const it of content.items) {
+          const s = it.str || "";
+          if (!s) continue;
+          if (buf && isLatinWordChar(buf[buf.length - 1]) && isLatinWordChar(s[0])) {
+            buf += " " + s;
+          } else {
+            buf += s;
+          }
+          if (it.hasEOL && buf && !/\s$/.test(buf) && isLatinWordChar(buf[buf.length - 1])) {
+            buf += " ";
+          }
+        }
+        text = buf.replace(/[ \t]+/g, " ");
         this.textCache.set(p, text);
       }
 
