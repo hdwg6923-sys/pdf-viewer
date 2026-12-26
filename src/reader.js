@@ -115,9 +115,9 @@ export class PdfReaderController {
     return this.render();
   }
 
-  updateSettings(patch) {
+  updateSettings(patch, options = {}) {
     this.settings = { ...this.settings, ...patch };
-    return this.render();
+    return this.render(options);
   }
 
   getSpreadPages(pageNum) {
@@ -250,12 +250,13 @@ export class PdfReaderController {
     this.stageEl.innerHTML = "";
   }
 
-  async render() {
+  async render(options = {}) {
     if (!this.pdfDoc) {
       this.clearStageCanvases();
       return;
     }
 
+    const { preserveScroll = false, onLayoutReady = null } = options;
     const token = ++this.renderToken;
     this.cancelAllRenders();
     this.disconnectObserver();
@@ -266,7 +267,7 @@ export class PdfReaderController {
     const baseVp = firstPage.getViewport({ scale: 1 });
 
     if (this.settings.layout === "continuous") {
-      await this.renderContinuous(baseVp, token);
+      await this.renderContinuous(baseVp, token, { preserveScroll, onLayoutReady });
     } else {
       const pages = this.getSpreadPages(this.currentPage);
       const isPair = pages.length === 2;
@@ -296,6 +297,8 @@ export class PdfReaderController {
         return { pageNum, wrapper };
       });
 
+      onLayoutReady?.();
+
       await Promise.all(
         targets.map(({ pageNum, wrapper }) =>
           this.renderPageIntoWrapper(pageNum, wrapper, scale, token)
@@ -309,7 +312,7 @@ export class PdfReaderController {
     this.callbacks.onPageChange?.(this.currentPage, this.numPages);
   }
 
-  async renderContinuous(sampleVp, token) {
+  async renderContinuous(sampleVp, token, { preserveScroll = false, onLayoutReady = null } = {}) {
     const scale = this.computeScale(sampleVp.width, sampleVp.height, false);
     this.callbacks.onZoomChange?.(scale);
 
@@ -324,10 +327,14 @@ export class PdfReaderController {
     }
     this.stageEl.appendChild(frag);
 
-    // Jump immediately to currentPage
-    const target = this.stageEl.querySelector(`[data-page="${this.currentPage}"]`);
-    if (target && this.currentPage > 1) {
-      target.scrollIntoView({ behavior: "auto", block: "start" });
+    if (onLayoutReady) {
+      onLayoutReady();
+    } else if (!preserveScroll) {
+      // Jump immediately to currentPage
+      const target = this.stageEl.querySelector(`[data-page="${this.currentPage}"]`);
+      if (target && this.currentPage > 1) {
+        target.scrollIntoView({ behavior: "auto", block: "start" });
+      }
     }
 
     this.io = new IntersectionObserver(

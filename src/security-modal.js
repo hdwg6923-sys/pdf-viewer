@@ -115,7 +115,7 @@ export async function openSecurityModal({
     extract: info.permissions ? info.permissions.extract !== false : true,
     accessibility: info.permissions ? info.permissions.accessibility !== false : true,
     modify: info.permissions?.modify || "all",
-    saveTarget: isEncrypted ? "overwrite" : "copy", // default to copy on fresh encrypt to avoid accidental lockout
+    saveTarget: info.encrypted ? "overwrite" : "copy", // default to copy on fresh encrypt to avoid accidental lockout
   };
 
   function renderForm() {

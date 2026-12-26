@@ -5,61 +5,74 @@ importScripts("../vendor/qpdf/qpdf.js");
 
 const WASM_URL = new URL("../vendor/qpdf/qpdf.wasm", self.location.href).href;
 
+// Serialize qpdf calls inside the worker so console.log/error interception never interleaves
+let opQueue = Promise.resolve();
+
 async function runQpdf(args, inputBytes, expectOutput = false) {
   const stdout = [];
   const stderr = [];
 
-  const qpdf = await Module({
-    locateFile: (path) => (path.endsWith(".wasm") ? WASM_URL : path),
-    noInitialRun: true,
-    print: (line) => stdout.push(String(line)),
-    printErr: (line) => stderr.push(String(line)),
-  });
+  // Note: vendor/qpdf/qpdf.js binds console.log and console.error inside Module(...)
+  // and ignores Module.print / Module.printErr, so we intercept console during each run.
+  const origLog = console.log;
+  const origErr = console.error;
+  console.log = (...parts) => stdout.push(parts.map(String).join(" "));
+  console.error = (...parts) => stderr.push(parts.map(String).join(" "));
 
-  const inPath = "/input.pdf";
-  const outPath = "/output.pdf";
-  qpdf.FS.writeFile(inPath, inputBytes);
-
-  let exitCode = 0;
   try {
-    exitCode = qpdf.callMain(args);
-  } catch (err) {
-    // Emscripten may throw ExitStatus on non-zero exit
-    if (typeof err === "object" && err && typeof err.status === "number") {
-      exitCode = err.status;
-    } else {
-      stderr.push(String(err?.message || err));
-      exitCode = 2;
-    }
-  }
+    const qpdf = await Module({
+      locateFile: (path) => (path.endsWith(".wasm") ? WASM_URL : path),
+      noInitialRun: true,
+    });
 
-  let outputBytes = null;
-  if (expectOutput && (exitCode === 0 || exitCode === 3)) {
-    // qpdf exit code 3 = succeeded with warnings
+    const inPath = "/input.pdf";
+    const outPath = "/output.pdf";
+    qpdf.FS.writeFile(inPath, inputBytes);
+
+    let exitCode = 0;
     try {
-      outputBytes = new Uint8Array(qpdf.FS.readFile(outPath));
-    } catch {
-      outputBytes = null;
+      // Pass a fresh copy of args because qpdf.js unshifts argv[0] in place
+      exitCode = qpdf.callMain([...args]);
+    } catch (err) {
+      if (typeof err === "object" && err && typeof err.status === "number") {
+        exitCode = err.status;
+      } else {
+        stderr.push(String(err?.message || err));
+        exitCode = 2;
+      }
     }
-  }
 
-  try {
-    qpdf.FS.unlink(inPath);
-  } catch {
-    // ignore
-  }
-  try {
-    qpdf.FS.unlink(outPath);
-  } catch {
-    // ignore
-  }
+    let outputBytes = null;
+    if (expectOutput && (exitCode === 0 || exitCode === 3)) {
+      // qpdf exit code 3 = succeeded with warnings
+      try {
+        outputBytes = new Uint8Array(qpdf.FS.readFile(outPath));
+      } catch {
+        outputBytes = null;
+      }
+    }
 
-  return {
-    exitCode,
-    stdout: stdout.join("\n"),
-    stderr: stderr.join("\n"),
-    outputBytes,
-  };
+    try {
+      qpdf.FS.unlink(inPath);
+    } catch {
+      // ignore
+    }
+    try {
+      qpdf.FS.unlink(outPath);
+    } catch {
+      // ignore
+    }
+
+    return {
+      exitCode,
+      stdout: stdout.join("\n"),
+      stderr: stderr.join("\n"),
+      outputBytes,
+    };
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+  }
 }
 
 function parseEncryptionOutput(stdout, stderr, exitCode) {
@@ -245,8 +258,15 @@ async function getPasswordMode(inputBytes, password, { checkRequiresOpen = true 
 
   // Check whether opening the PDF requires a non-empty user password (only needed for inspect UI)
   if (checkRequiresOpen) {
-    const reqRes = await runQpdf(["--requires-password", "/input.pdf"], inputBytes, false);
-    info.requiresOpenPassword = reqRes.exitCode === 0;
+    if (!password) {
+      // Opened cleanly with empty password -> no open password required
+      info.requiresOpenPassword = false;
+    } else {
+      const noPwRes = await runQpdf(["--show-encryption", "/input.pdf"], inputBytes, false);
+      info.requiresOpenPassword = /invalid password/i.test(
+        `${noPwRes.stdout}\n${noPwRes.stderr}`
+      );
+    }
   }
   if (!info.passwordMode) {
     info.passwordMode = !info.requiresOpenPassword && !password ? "user" : "owner";
@@ -255,7 +275,7 @@ async function getPasswordMode(inputBytes, password, { checkRequiresOpen = true 
   return info;
 }
 
-self.onmessage = async (event) => {
+async function handleMessage(event) {
   const { id, action, payload } = event.data;
   try {
     const inputBytes =
@@ -370,4 +390,8 @@ self.onmessage = async (event) => {
       error: error?.message || String(error),
     });
   }
+}
+
+self.onmessage = (event) => {
+  opQueue = opQueue.then(() => handleMessage(event));
 };

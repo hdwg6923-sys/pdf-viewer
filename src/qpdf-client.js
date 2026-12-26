@@ -26,10 +26,30 @@ function getWorker() {
   return worker;
 }
 
-function send(action, payload) {
+function send(action, payload, timeoutMs = 45000) {
   return new Promise((resolve, reject) => {
     const id = seq++;
-    pending.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (pending.has(id)) {
+        pending.delete(id);
+        if (worker) {
+          worker.terminate();
+          worker = null;
+        }
+        reject(new Error("PDFセキュリティ処理がタイムアウトしました。ファイルが大きすぎるか、一時的なエラーが発生しました。"));
+      }
+    }, timeoutMs);
+
+    pending.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     // Copy bytes so caller keeps its own buffer intact
     const copy = new Uint8Array(payload.bytes);
     getWorker().postMessage(

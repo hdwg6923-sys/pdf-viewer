@@ -26,7 +26,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.8.1";
+const APP_VERSION = "1.8.2";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -2882,17 +2882,24 @@ function setupReaderInteractions() {
   let lastTapTime = 0;
   let singleTapTimer = null;
 
-  // 2-finger pinch-to-zoom state
+  // 2-finger pinch-to-zoom state (tracks exact PDF local point under fingers so lifting never jumps)
   let pinching = false;
   let wasPinchingInGesture = false;
   let pinchStartDist = 0;
   let pinchStartZoom = 1.0;
   let pinchPreviewRatio = 1.0;
+  let pinchStartMidX = 0;
+  let pinchStartMidY = 0;
+  let pinchAnchorX = 0;
+  let pinchAnchorY = 0;
+  let pinchFracX = 0.5;
+  let pinchFracY = 0.5;
 
   const resetPinchState = () => {
     pinching = false;
     pinchPreviewRatio = 1.0;
     els.readerStage.style.transform = "";
+    els.readerStage.style.transformOrigin = "";
   };
 
   const getTouchDist = (t1, t2) =>
@@ -2904,15 +2911,29 @@ function setupReaderInteractions() {
       if (e.touches.length >= 2) {
         const tab = getActiveTab();
         if (!tab) return;
+        const stageRect = els.readerStage.getBoundingClientRect();
+        if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
         pinching = true;
         wasPinchingInGesture = true;
         pinchStartDist = Math.max(1, getTouchDist(e.touches[0], e.touches[1]));
         pinchStartZoom = tab.zoom || 1.0;
         pinchPreviewRatio = 1.0;
+
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const localX = Math.max(0, Math.min(stageRect.width, midX - stageRect.left));
+        const localY = Math.max(0, Math.min(stageRect.height, midY - stageRect.top));
+
+        pinchStartMidX = midX;
+        pinchStartMidY = midY;
+        pinchAnchorX = midX;
+        pinchAnchorY = midY;
+        pinchFracX = localX / stageRect.width;
+        pinchFracY = localY / stageRect.height;
+
         lastTouchMoveAt = Date.now();
-        const originX = els.readerViewport.scrollLeft + els.readerViewport.clientWidth / 2;
-        const originY = els.readerViewport.scrollTop + els.readerViewport.clientHeight / 2;
-        els.readerStage.style.transformOrigin = `${Math.round(originX)}px ${Math.round(originY)}px`;
+        els.readerStage.style.transformOrigin = `${localX.toFixed(1)}px ${localY.toFixed(1)}px`;
         return;
       }
       if (e.touches.length !== 1) return;
@@ -2935,7 +2956,13 @@ function setupReaderInteractions() {
           Math.min(3.0, pinchStartZoom * (dist / pinchStartDist))
         );
         pinchPreviewRatio = targetZoom / pinchStartZoom;
-        els.readerStage.style.transform = `scale(${pinchPreviewRatio.toFixed(3)})`;
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        pinchAnchorX = midX;
+        pinchAnchorY = midY;
+        const panX = midX - pinchStartMidX;
+        const panY = midY - pinchStartMidY;
+        els.readerStage.style.transform = `translate(${panX.toFixed(1)}px, ${panY.toFixed(1)}px) scale(${pinchPreviewRatio.toFixed(3)})`;
         lastTouchMoveAt = Date.now();
         return;
       }
@@ -2965,22 +2992,32 @@ function setupReaderInteractions() {
     (e) => {
       if (pinching && e.touches.length < 2) {
         const finalRatio = pinchPreviewRatio;
+        const anchorX = pinchAnchorX;
+        const anchorY = pinchAnchorY;
+        const fracX = pinchFracX;
+        const fracY = pinchFracY;
         resetPinchState();
         const tab = getActiveTab();
-        if (tab && Math.abs(finalRatio - 1.0) > 0.04) {
+        if (tab && Math.abs(finalRatio - 1.0) > 0.03) {
           const vp = els.readerViewport;
-          const relX =
-            vp.scrollWidth > 0 ? (vp.scrollLeft + vp.clientWidth / 2) / vp.scrollWidth : 0.5;
-          const relY =
-            vp.scrollHeight > 0 ? (vp.scrollTop + vp.clientHeight / 2) / vp.scrollHeight : 0.5;
           tab.zoom = Math.max(
             0.5,
             Math.min(3.0, Number((pinchStartZoom * finalRatio).toFixed(2)))
           );
-          readerController.updateSettings({ zoom: tab.zoom }).then(() => {
-            vp.scrollLeft = Math.max(0, relX * vp.scrollWidth - vp.clientWidth / 2);
-            vp.scrollTop = Math.max(0, relY * vp.scrollHeight - vp.clientHeight / 2);
-          });
+          readerController.updateSettings(
+            { zoom: tab.zoom },
+            {
+              preserveScroll: true,
+              onLayoutReady: () => {
+                // Place the exact PDF point (fracX, fracY) right back at screen pixel (anchorX, anchorY)
+                const newRect = els.readerStage.getBoundingClientRect();
+                const targetClientX = newRect.left + fracX * newRect.width;
+                const targetClientY = newRect.top + fracY * newRect.height;
+                vp.scrollLeft += targetClientX - anchorX;
+                vp.scrollTop += targetClientY - anchorY;
+              },
+            }
+          );
         }
         lastTouchMoveAt = Date.now();
         if (e.touches.length === 0) wasPinchingInGesture = false;
