@@ -47,8 +47,18 @@ export async function renderFirstPageThumbnail(bytes, password = "") {
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
     const numPages = doc.numPages;
+    // Detect owner-only encrypted PDFs via PDF.js permissions without spawning qpdf.wasm!
+    let encrypted = Boolean(password);
+    if (!encrypted && typeof doc.getPermissions === "function") {
+      try {
+        const perms = await doc.getPermissions();
+        if (Array.isArray(perms)) encrypted = true;
+      } catch {
+        // ignore
+      }
+    }
     await doc.destroy();
-    return { thumbnail: dataUrl, numPages, encrypted: false };
+    return { thumbnail: dataUrl, numPages, encrypted };
   } catch (err) {
     if (doc) {
       try {
@@ -227,14 +237,27 @@ export class PdfReaderController {
     } else {
       const pages = this.getSpreadPages(this.currentPage);
       const isPair = pages.length === 2;
-      const scale = this.computeScale(baseVp.width, baseVp.height, isPair);
+
+      // Measure both pages in spread mode so mixed portrait/landscape pages never overflow
+      const pageVps = [];
+      let maxW = baseVp.width;
+      let maxH = baseVp.height;
+      for (const pNum of pages) {
+        const pObj = pNum === this.currentPage ? firstPage : await this.pdfDoc.getPage(pNum);
+        if (token !== this.renderToken) return;
+        const pVp = pObj.getViewport({ scale: 1 });
+        pageVps.push({ pageNum: pNum, vp: pVp });
+        if (pVp.width > maxW) maxW = pVp.width;
+        if (pVp.height > maxH) maxH = pVp.height;
+      }
+      const scale = this.computeScale(maxW, maxH, isPair);
 
       const row = document.createElement("div");
       row.className = `spread-row ${this.settings.direction === "rtl" ? "rtl" : ""}`;
       this.stageEl.appendChild(row);
 
-      for (const pageNum of pages) {
-        const wrapper = this.createPageWrapper(pageNum, baseVp.width * scale, baseVp.height * scale);
+      for (const { pageNum, vp: pVp } of pageVps) {
+        const wrapper = this.createPageWrapper(pageNum, pVp.width * scale, pVp.height * scale);
         row.appendChild(wrapper);
         await this.renderPageIntoWrapper(pageNum, wrapper, scale, token);
         if (token !== this.renderToken) return;
@@ -354,6 +377,16 @@ export class PdfReaderController {
       const ctx = canvas.getContext("2d", { alpha: false });
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const prevTask = this.activeRenderTasks.get(pageNum);
+      if (prevTask) {
+        try {
+          prevTask.cancel();
+        } catch {
+          // ignore
+        }
+        this.activeRenderTasks.delete(pageNum);
+      }
 
       const renderTask = page.render({
         canvasContext: ctx,

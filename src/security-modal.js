@@ -98,8 +98,11 @@ export async function openSecurityModal({
   let busy = false;
   let errorMsg = "";
 
+  // If the session password only matched the user password (not owner), don't pre-fill it
+  const isUserOnlyPassword = Boolean(info.encrypted && info.passwordMode === "user");
+
   const formState = {
-    currentPassword: sessionPassword || "",
+    currentPassword: isUserOnlyPassword ? "" : sessionPassword || "",
     userPassword: "",
     sameOwnerPassword: true,
     ownerPassword: "",
@@ -175,7 +178,11 @@ export async function openSecurityModal({
               <label class="ios-row-label" for="sec-current-pw">現在の権限パスワード（閲覧用と同じ場合はそのパスワード）</label>
               <input id="sec-current-pw" class="ios-input" type="password" autocomplete="off"
                 placeholder="現在の権限パスワードを入力" value="${escapeHtml(formState.currentPassword)}" />
-              <span class="ios-row-desc">閲覧パスワードと権限パスワードが別々のPDFでは、設定変更・解除に権限パスワードが必要です。</span>
+              <span class="ios-row-desc">${
+                isUserOnlyPassword
+                  ? '<strong style="color:var(--warning);">このPDFは閲覧用と権限用でパスワードが異なります。設定変更・解除には「権限パスワード」を入力してください。</strong>'
+                  : "閲覧パスワードと権限パスワードが別々のPDFでは、設定変更・解除に権限パスワードが必要です。"
+              }</span>
             </div>
           </div>
         </div>`
@@ -222,6 +229,9 @@ export async function openSecurityModal({
                 <option value="256" ${formState.keyLength === "256" ? "selected" : ""}>AES-256（推奨）</option>
                 <option value="128" ${formState.keyLength === "128" ? "selected" : ""}>AES-128（互換重視）</option>
               </select>
+            </div>
+            <div id="sec-aes128-warn" class="ios-row ${formState.keyLength === "128" && /[^\x20-\x7E]/.test(formState.userPassword + formState.ownerPassword) ? "" : "hidden"}" style="background:var(--warning-soft);font-size:12.5px;">
+              <span>AES-128 は日本語など非ASCII文字のパスワードで他アプリと互換性が出ない場合があります。AES-256 の利用をおすすめします。</span>
             </div>
           </div>
         </div>
@@ -317,10 +327,20 @@ export async function openSecurityModal({
       });
     }
 
+    const updateAes128Warn = () => {
+      const warnEl = bodyEl.querySelector("#sec-aes128-warn");
+      if (!warnEl) return;
+      const hasNonAscii = /[^\x20-\x7E]/.test(
+        (formState.userPassword || "") + (formState.sameOwnerPassword ? "" : formState.ownerPassword || "")
+      );
+      warnEl.classList.toggle("hidden", !(formState.keyLength === "128" && hasNonAscii));
+    };
+
     const userPwInput = bodyEl.querySelector("#sec-user-pw");
     if (userPwInput) {
       userPwInput.addEventListener("input", (e) => {
         formState.userPassword = e.target.value;
+        updateAes128Warn();
       });
     }
 
@@ -336,6 +356,7 @@ export async function openSecurityModal({
     if (ownerPwInput) {
       ownerPwInput.addEventListener("input", (e) => {
         formState.ownerPassword = e.target.value;
+        updateAes128Warn();
       });
     }
 
@@ -343,6 +364,7 @@ export async function openSecurityModal({
     if (keyLenSel) {
       keyLenSel.addEventListener("change", (e) => {
         formState.keyLength = e.target.value;
+        updateAes128Warn();
       });
     }
 

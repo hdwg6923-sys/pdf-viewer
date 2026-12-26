@@ -2,7 +2,7 @@
 // Network-first for app shell (HTML/JS/CSS) when online, Cache-first for heavy vendor binaries & Japanese CMaps.
 // Waits for explicit SKIP_WAITING message so active user sessions are never forcibly reloaded mid-task.
 
-const CACHE_NAME = "ipad-pdf-viewer-v1.5.1";
+const CACHE_NAME = "ipad-pdf-viewer-v1.6.0";
 
 const CORE_ASSETS = [
   "./",
@@ -114,6 +114,13 @@ self.addEventListener("fetch", (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match(req))
+      .catch(async () => {
+        const matched = await caches.match(req, { ignoreSearch: true });
+        if (matched) return matched;
+        if (req.mode === "navigate") {
+          return caches.match("./index.html");
+        }
+        return undefined;
+      })
   );
 });

@@ -144,7 +144,7 @@ export function openBulkEditModal({
       samples.push(`<div style="font-size:11.5px;color:var(--text-tertiary);">…ほか ${docs.length - 3} 冊</div>`);
     }
     return `
-      <div class="ios-row vertical" style="background:var(--bg-app);">
+      <div id="bm-rename-preview" class="ios-row vertical" style="background:var(--bg-app);">
         <span class="ios-row-desc" style="font-weight:600;">リネームのプレビュー</span>
         ${samples.join("")}
       </div>
@@ -439,9 +439,9 @@ export function openBulkEditModal({
         el.addEventListener("input", (e) => {
           metaState[key] = e.target.value;
           if (rerenderPreviewOnly) {
-            const card = el.closest(".ios-group-card");
-            if (card && card.lastElementChild?.style?.background) {
-              card.lastElementChild.outerHTML = renderRenamePreview();
+            const previewEl = bodyEl.querySelector("#bm-rename-preview");
+            if (previewEl) {
+              previewEl.outerHTML = renderRenamePreview();
             }
           }
         });

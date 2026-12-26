@@ -18,7 +18,6 @@ import {
   renderFirstPageThumbnail,
   PdfReaderController,
 } from "./reader.js";
-import { inspectPdfSecurity } from "./qpdf-client.js";
 import { openSecurityModal } from "./security-modal.js";
 import { openBulkEditModal } from "./bulk-edit-modal.js";
 import { createSamplePdfBytes } from "./sample-pdf.js";
@@ -27,11 +26,12 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.5.1";
+const APP_VERSION = "1.6.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
 let draggedDocId = null;
+const pendingPageSaves = new Map(); // docId -> { page, numPages, timer }
 
 function loadPrefs() {
   try {
@@ -263,6 +263,106 @@ async function exportPdfFile(bytes, filename) {
 }
 
 /* ==========================================================================
+   iOS PROMPT & CONFIRM MODALS (Replaces native window.prompt / window.confirm)
+   ========================================================================== */
+function openPromptModal({
+  title,
+  message = "",
+  defaultValue = "",
+  placeholder = "",
+  inputType = "text",
+  okLabel = "保存",
+}) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = `
+      <div class="modal-sheet compact" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h2>${escapeHtml(title)}</h2>
+          <button class="icon-btn subtle" id="pm-close" aria-label="閉じる">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          ${message ? `<div style="font-size:14px;color:var(--text-secondary);">${escapeHtml(message)}</div>` : ""}
+          <input id="pm-input" class="ios-input" type="${escapeHtml(inputType)}" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(defaultValue)}" autocomplete="off" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="secondary-btn" id="pm-cancel">キャンセル</button>
+          <button type="button" class="primary-btn" id="pm-ok">${escapeHtml(okLabel)}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const input = backdrop.querySelector("#pm-input");
+    setTimeout(() => {
+      input.focus();
+      input.select?.();
+    }, 40);
+
+    const finish = (val) => {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") finish(null);
+    };
+    document.addEventListener("keydown", onKey);
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) finish(null);
+    });
+    backdrop.querySelector("#pm-close").addEventListener("click", () => finish(null));
+    backdrop.querySelector("#pm-cancel").addEventListener("click", () => finish(null));
+    backdrop.querySelector("#pm-ok").addEventListener("click", () => finish(input.value));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(input.value);
+    });
+  });
+}
+
+function openConfirmModal({ title, message = "", okLabel = "OK", danger = false }) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = `
+      <div class="modal-sheet compact" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h2>${escapeHtml(title)}</h2>
+          <button class="icon-btn subtle" id="cm-close" aria-label="閉じる">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          <div style="font-size:14.5px;color:var(--text-secondary);white-space:pre-line;">${escapeHtml(message)}</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="secondary-btn" id="cm-cancel">キャンセル</button>
+          <button type="button" class="primary-btn ${danger ? "danger" : ""}" id="cm-ok">${escapeHtml(okLabel)}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const finish = (val) => {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") finish(false);
+    };
+    document.addEventListener("keydown", onKey);
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) finish(false);
+    });
+    backdrop.querySelector("#cm-close").addEventListener("click", () => finish(false));
+    backdrop.querySelector("#cm-cancel").addEventListener("click", () => finish(false));
+    backdrop.querySelector("#cm-ok").addEventListener("click", () => finish(true));
+  });
+}
+
+/* ==========================================================================
    PASSWORD PROMPT MODAL (iOS Alert Sheet Style)
    ========================================================================== */
 function promptPasswordModal(docName, errorMessage = "") {
@@ -398,7 +498,20 @@ function openAboutModal() {
 }
 
 async function forceRefreshAppCache() {
+  if (!navigator.onLine) {
+    showToast("オフラインのため更新を確認できません", "error");
+    return;
+  }
   showToast("最新バージョンを確認中...");
+  try {
+    // Verify actual network reachability before clearing any offline caches
+    const probe = await fetch("./sw.js", { cache: "no-store" });
+    if (!probe.ok) throw new Error("unreachable");
+  } catch {
+    showToast("サーバーに接続できないため更新を中止しました（オフラインデータは保護されています）", "error");
+    return;
+  }
+
   try {
     if ("caches" in window) {
       const keys = await caches.keys();
@@ -797,16 +910,9 @@ async function addPdfBytesToLibrary(name, bytes, extraMeta = {}) {
   const id = generateId();
   let thumbnail = null;
   let numPages = 0;
-  let encrypted = false;
+  let encrypted = Boolean(extraMeta.encrypted);
 
-  // Check encryption status with qpdf worker
-  try {
-    const secInfo = await inspectPdfSecurity(bytes, extraMeta._sessionPassword || "");
-    encrypted = Boolean(secInfo.encrypted);
-  } catch {
-    // fallback to PDF.js detection
-  }
-
+  // Detect encryption & render thumbnail in one PDF.js pass (avoids spawning qpdf.wasm during batch imports)
   try {
     const preview = await renderFirstPageThumbnail(bytes, extraMeta._sessionPassword || "");
     thumbnail = preview.thumbnail;
@@ -1649,7 +1755,13 @@ function openSeriesPickerModal(docIds, initialSeries = "") {
 }
 
 async function renameSeries(oldName) {
-  const next = window.prompt("新しいシリーズ名を入力してください", oldName);
+  const next = await openPromptModal({
+    title: "シリーズ名を変更",
+    message: "新しいシリーズ名を入力してください。",
+    defaultValue: oldName,
+    placeholder: "シリーズ名",
+    okLabel: "変更",
+  });
   if (!next || !next.trim() || next.trim() === oldName) return;
   const newName = next.trim();
   const docs = state.documents.filter((d) => (d.series || "").trim() === oldName);
@@ -1666,9 +1778,12 @@ async function renameSeries(oldName) {
 async function ungroupSeries(seriesName) {
   const docs = state.documents.filter((d) => (d.series || "").trim() === seriesName);
   if (!docs.length) return;
-  if (!window.confirm(`シリーズ「${seriesName}」を解除しますか？\n（中のPDF ${docs.length} 冊は削除されずライブラリに残ります）`)) {
-    return;
-  }
+  const confirmed = await openConfirmModal({
+    title: "シリーズを解除",
+    message: `シリーズ「${seriesName}」を解除しますか？\n中のPDF ${docs.length} 冊は削除されずライブラリに残ります。`,
+    okLabel: "解除する",
+  });
+  if (!confirmed) return;
   for (const d of docs) {
     await updateDocumentMeta(d.id, { series: "" });
     const openTab = state.tabs.find((t) => t.docId === d.id);
@@ -1850,7 +1965,13 @@ function openDocActionSheet(docId) {
         await refreshLibrary();
         showToast(doc.favorite ? "お気に入りを解除しました" : "お気に入りに追加しました");
       } else if (act === "rename") {
-        const nextName = window.prompt("新しいファイル名を入力してください", doc.name);
+        const nextName = await openPromptModal({
+          title: "ファイル名を変更",
+          message: "新しいファイル名を入力してください。",
+          defaultValue: doc.name,
+          placeholder: "ファイル名.pdf",
+          okLabel: "変更",
+        });
         if (nextName && nextName.trim()) {
           const finalName = nextName.trim().toLowerCase().endsWith(".pdf")
             ? nextName.trim()
@@ -1875,8 +1996,34 @@ function openDocActionSheet(docId) {
 /* ==========================================================================
    READER VIEW & MULTI-TAB MANAGEMENT
    ========================================================================== */
-function showLibraryView() {
+async function flushPendingPageSave(docId = null) {
+  const keys = docId ? (pendingPageSaves.has(docId) ? [docId] : []) : [...pendingPageSaves.keys()];
+  const tasks = [];
+  for (const id of keys) {
+    const entry = pendingPageSaves.get(id);
+    if (!entry) continue;
+    clearTimeout(entry.timer);
+    pendingPageSaves.delete(id);
+    tasks.push(
+      updateDocumentMeta(id, { lastPage: entry.page, numPages: entry.numPages }).catch(() => {})
+    );
+  }
+  if (tasks.length) await Promise.all(tasks);
+}
+
+function schedulePageSave(docId, page, numPages) {
+  const prev = pendingPageSaves.get(docId);
+  if (prev) clearTimeout(prev.timer);
+  const timer = setTimeout(() => {
+    pendingPageSaves.delete(docId);
+    updateDocumentMeta(docId, { lastPage: page, numPages }).catch(() => {});
+  }, 300);
+  pendingPageSaves.set(docId, { page, numPages, timer });
+}
+
+async function showLibraryView() {
   if (state.fullscreenMode) exitFullscreen({ rerender: false });
+  await flushPendingPageSave();
   state.view = "library";
   closePopovers();
   closeInspector();
@@ -1924,7 +2071,6 @@ function launchBulkEdit(docIds) {
         } catch {
           // ignore
         }
-        openTab.bytes = newBytes;
         openTab.password = newOpenPassword;
         openTab.meta = updatedMeta;
         openTab.pdfDoc = await openPdfDocument(newBytes, newOpenPassword);
@@ -2035,7 +2181,6 @@ async function openDocumentInReader(docId) {
   const tab = {
     docId,
     meta: updatedMeta,
-    bytes,
     pdfDoc,
     password,
     page: Math.max(1, Math.min(updatedMeta.lastPage || 1, pdfDoc.numPages)),
@@ -2048,6 +2193,9 @@ async function openDocumentInReader(docId) {
 }
 
 async function switchToTab(docId) {
+  if (state.activeTabId && state.activeTabId !== docId) {
+    await flushPendingPageSave(state.activeTabId);
+  }
   const tab = state.tabs.find((t) => t.docId === docId);
   if (!tab) return;
 
@@ -2076,6 +2224,7 @@ async function switchToTab(docId) {
 }
 
 async function closeTab(docId, navigateIfEmpty = true) {
+  await flushPendingPageSave(docId);
   const idx = state.tabs.findIndex((t) => t.docId === docId);
   if (idx === -1) return;
   const [removed] = state.tabs.splice(idx, 1);
@@ -2209,7 +2358,6 @@ function openSecurityFlow(docMeta, bytes, sessionPassword = "") {
         } catch {
           // ignore
         }
-        openTab.bytes = newBytes;
         openTab.password = newOpenPassword;
         openTab.meta = updatedMeta;
         openTab.pdfDoc = await openPdfDocument(newBytes, newOpenPassword);
@@ -2802,14 +2950,16 @@ function setupReaderInteractions() {
 
     const rect = els.readerViewport.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / rect.width;
+    const activeTab = getActiveTab();
+    const canTapTurn = !activeTab || (activeTab.zoom || 1) <= 1.05;
 
-    if (state.prefs.layout !== "continuous" && relX < 0.22) {
+    if (canTapTurn && state.prefs.layout !== "continuous" && relX < 0.22) {
       if (state.prefs.direction === "rtl") readerController.nextPage();
       else readerController.prevPage();
       return;
     }
 
-    if (state.prefs.layout !== "continuous" && relX > 0.78) {
+    if (canTapTurn && state.prefs.layout !== "continuous" && relX > 0.78) {
       if (state.prefs.direction === "rtl") readerController.prevPage();
       else readerController.nextPage();
       return;
@@ -3052,21 +3202,25 @@ function bindEvents() {
     toggleBookmarkPage(readerController.currentPage);
   });
 
-  const openCurrentSecurity = () => {
+  const openCurrentSecurity = async () => {
     const tab = getActiveTab();
     if (!tab) return;
     closePopovers();
     closeInspector();
-    openSecurityFlow(tab.meta, tab.bytes, tab.password);
+    const bytes = await getDocumentBytes(tab.docId);
+    if (!bytes) return showToast("PDFデータの読み込みに失敗しました", "error");
+    openSecurityFlow(tab.meta, bytes, tab.password);
   };
   els.btnReaderSecurity.addEventListener("click", openCurrentSecurity);
   els.readerLockChip.addEventListener("click", openCurrentSecurity);
 
   els.btnReaderFullscreen.addEventListener("click", () => toggleFullscreen());
 
-  els.btnReaderExport.addEventListener("click", () => {
+  els.btnReaderExport.addEventListener("click", async () => {
     const tab = getActiveTab();
-    if (tab) exportPdfFile(tab.bytes, tab.meta.name);
+    if (!tab) return;
+    const bytes = await getDocumentBytes(tab.docId);
+    if (bytes) exportPdfFile(bytes, tab.meta.name);
   });
 
   // Bottom Scrubber
@@ -3078,13 +3232,16 @@ function bindEvents() {
   els.scrubberRange.addEventListener("change", (e) => {
     readerController.goToPage(Number(e.target.value));
   });
-  els.scrubberPagePill.addEventListener("click", () => {
+  els.scrubberPagePill.addEventListener("click", async () => {
     const tab = getActiveTab();
     if (!tab) return;
-    const raw = window.prompt(
-      `移動先のページ番号を入力 (1 〜 ${tab.pdfDoc.numPages})`,
-      String(readerController.currentPage)
-    );
+    const raw = await openPromptModal({
+      title: "ページへ移動",
+      message: `移動先のページ番号を入力してください (1 〜 ${tab.pdfDoc.numPages})`,
+      defaultValue: String(readerController.currentPage),
+      inputType: "number",
+      okLabel: "移動",
+    });
     if (raw) {
       const n = parseInt(raw, 10);
       if (!Number.isNaN(n)) readerController.goToPage(n);
@@ -3097,21 +3254,23 @@ async function init() {
   applyUiTheme();
   applyReadingAppearance();
 
-  let pageSaveTimer = null;
   readerController = new PdfReaderController(els.readerViewport, els.readerStage, {
     onPageChange: (page, numPages) => {
       const tab = getActiveTab();
       if (!tab) return;
       tab.page = page;
       updateReaderControlsUI();
-      clearTimeout(pageSaveTimer);
-      pageSaveTimer = setTimeout(() => {
-        updateDocumentMeta(tab.docId, { lastPage: page, numPages }).catch(() => {});
-      }, 300);
+      schedulePageSave(tab.docId, page, numPages);
     },
     onZoomChange: (scale) => {
       els.zoomIndicator.textContent = `${Math.round(scale * 100)}%`;
     },
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      flushPendingPageSave();
+    }
   });
 
   bindEvents();
