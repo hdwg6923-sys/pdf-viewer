@@ -25,7 +25,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -315,6 +315,13 @@ function openAboutModal() {
               <div class="ios-row-label">バージョン</div>
               <div style="font-size:14px;font-weight:600;color:var(--text-secondary);">v${APP_VERSION}</div>
             </div>
+            <div class="ios-row">
+              <div>
+                <div class="ios-row-label">最新版へ更新（キャッシュ再読込）</div>
+                <div class="ios-row-desc">保存したPDFやしおりは消えずにアプリだけ更新します</div>
+              </div>
+              <button type="button" class="secondary-btn" id="btn-force-update" style="height:34px;padding:0 12px;font-size:13px;">更新チェック</button>
+            </div>
           </div>
         </div>
 
@@ -366,6 +373,26 @@ function openAboutModal() {
   });
   backdrop.querySelector("#about-close").addEventListener("click", close);
   backdrop.querySelector("#about-ok").addEventListener("click", close);
+  backdrop.querySelector("#btn-force-update").addEventListener("click", async () => {
+    await forceRefreshAppCache();
+  });
+}
+
+async function forceRefreshAppCache() {
+  showToast("最新バージョンを確認中...");
+  try {
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch {
+    // ignore
+  }
+  window.location.reload();
 }
 
 /* ==========================================================================
@@ -2919,10 +2946,28 @@ async function init() {
   await refreshLibrary();
 
   // Register Service Worker for full offline PWA support on iPadOS
+  // Auto-reloads cleanly once a new Service Worker takes control
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch((err) => {
-      console.warn("SW registration skipped:", err);
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (reloaded) return;
+      reloaded = true;
+      window.location.reload();
     });
+
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        // Check for updates whenever the user returns to the iPad PWA
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") {
+            reg.update().catch(() => {});
+          }
+        });
+      })
+      .catch((err) => {
+        console.warn("SW registration skipped:", err);
+      });
   }
 }
 
