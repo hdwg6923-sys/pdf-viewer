@@ -70,6 +70,7 @@ const state = {
   activeTabId: null,
 
   chromeHidden: false,
+  fullscreenMode: false,
   inspectorOpen: false,
   inspectorTab: "thumbnails",
   activePopover: null, // null | 'display' | 'search'
@@ -119,6 +120,8 @@ const els = {
   btnReaderDisplay: $("btn-reader-display"),
   btnReaderBookmark: $("btn-reader-bookmark"),
   btnReaderSecurity: $("btn-reader-security"),
+  btnReaderFullscreen: $("btn-reader-fullscreen"),
+  btnExitFullscreen: $("btn-exit-fullscreen"),
   btnReaderExport: $("btn-reader-export"),
   btnNavLeft: $("btn-nav-left"),
   btnNavRight: $("btn-nav-right"),
@@ -735,12 +738,90 @@ function openDocActionSheet(docId) {
    READER VIEW & MULTI-TAB MANAGEMENT
    ========================================================================== */
 function showLibraryView() {
+  if (state.fullscreenMode) exitFullscreen({ rerender: false });
   state.view = "library";
   closePopovers();
   closeInspector();
   els.readerView.classList.add("hidden");
   els.libraryView.classList.remove("hidden");
   refreshLibrary();
+}
+
+let nativeFsActive = false;
+let fsDimTimer = null;
+
+async function enterFullscreen() {
+  if (state.fullscreenMode) return;
+  closePopovers();
+  closeInspector();
+
+  state.fullscreenMode = true;
+  state.chromeHidden = true;
+  els.readerShell.classList.add("fullscreen-mode", "chrome-hidden");
+  els.btnReaderFullscreen.classList.add("active");
+  els.btnReaderFullscreen.innerHTML = ICONS.compress;
+  els.btnExitFullscreen.classList.remove("hidden", "dimmed");
+
+  // Try native browser Fullscreen API where supported (Desktop / Safari macOS / Android);
+  // on iPadOS Safari / PWA where it may be unsupported, gracefully keep immersive fullscreen mode.
+  try {
+    const rootEl = document.documentElement;
+    if (rootEl.requestFullscreen) {
+      await rootEl.requestFullscreen();
+      nativeFsActive = true;
+    } else if (rootEl.webkitRequestFullscreen) {
+      rootEl.webkitRequestFullscreen();
+      nativeFsActive = true;
+    }
+  } catch {
+    nativeFsActive = false;
+  }
+
+  clearTimeout(fsDimTimer);
+  fsDimTimer = setTimeout(() => {
+    if (state.fullscreenMode && state.chromeHidden) {
+      els.btnExitFullscreen.classList.add("dimmed");
+    }
+  }, 2400);
+
+  if (getActiveTab()) {
+    requestAnimationFrame(() => readerController.render());
+  }
+}
+
+async function exitFullscreen({ skipNativeExit = false, rerender = true } = {}) {
+  if (!state.fullscreenMode) return;
+  clearTimeout(fsDimTimer);
+
+  state.fullscreenMode = false;
+  state.chromeHidden = false;
+  els.readerShell.classList.remove("fullscreen-mode", "chrome-hidden");
+  els.btnReaderFullscreen.classList.remove("active");
+  els.btnReaderFullscreen.innerHTML = ICONS.expand;
+  els.btnExitFullscreen.classList.add("hidden");
+  els.btnExitFullscreen.classList.remove("dimmed");
+
+  if (!skipNativeExit) {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  }
+  nativeFsActive = false;
+
+  if (rerender && getActiveTab()) {
+    requestAnimationFrame(() => readerController.render());
+  }
+}
+
+function toggleFullscreen() {
+  if (state.fullscreenMode) exitFullscreen();
+  else enterFullscreen();
 }
 
 function showReaderView() {
@@ -1501,9 +1582,12 @@ function setupReaderInteractions() {
       return;
     }
 
-    // Center tap toggles chrome visibility (iOS PDF Viewer style)
+    // Center tap toggles chrome visibility (in fullscreen, temporarily shows exit pill / chrome)
     state.chromeHidden = !state.chromeHidden;
     els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
+    if (state.fullscreenMode) {
+      els.btnExitFullscreen.classList.toggle("dimmed", state.chromeHidden);
+    }
   });
 
   // Floating side arrows
@@ -1542,9 +1626,16 @@ function setupReaderInteractions() {
       adjustZoom(-0.15);
     } else if (e.key.toLowerCase() === "b") {
       toggleBookmarkPage(readerController.currentPage);
+    } else if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      toggleFullscreen();
     } else if (e.key === "Escape") {
-      closePopovers();
-      closeInspector();
+      if (state.fullscreenMode) {
+        exitFullscreen();
+      } else {
+        closePopovers();
+        closeInspector();
+      }
     }
   });
 
@@ -1581,6 +1672,8 @@ function hydrateStaticIcons() {
   els.btnReaderDisplay.innerHTML = ICONS.display;
   els.btnReaderBookmark.innerHTML = ICONS.bookmark;
   els.btnReaderSecurity.innerHTML = ICONS.shieldLock;
+  els.btnReaderFullscreen.innerHTML = ICONS.expand;
+  els.btnExitFullscreen.innerHTML = `${ICONS.compress}<span>全画面を終了</span>`;
   els.btnReaderExport.innerHTML = ICONS.share;
   els.btnNavLeft.innerHTML = ICONS.chevronLeft;
   els.btnNavRight.innerHTML = ICONS.chevronRight;
@@ -1691,6 +1784,24 @@ function bindEvents() {
   };
   els.btnReaderSecurity.addEventListener("click", openCurrentSecurity);
   els.readerLockChip.addEventListener("click", openCurrentSecurity);
+
+  els.btnReaderFullscreen.addEventListener("click", () => toggleFullscreen());
+  els.btnExitFullscreen.addEventListener("click", (e) => {
+    e.stopPropagation();
+    exitFullscreen();
+  });
+
+  const onNativeFullscreenChange = () => {
+    const isNativeFs = Boolean(
+      document.fullscreenElement || document.webkitFullscreenElement
+    );
+    if (!isNativeFs && state.fullscreenMode && nativeFsActive) {
+      nativeFsActive = false;
+      exitFullscreen({ skipNativeExit: true });
+    }
+  };
+  document.addEventListener("fullscreenchange", onNativeFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", onNativeFullscreenChange);
 
   els.btnReaderExport.addEventListener("click", () => {
     const tab = getActiveTab();

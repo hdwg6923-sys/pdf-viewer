@@ -1039,6 +1039,50 @@ button:disabled {
   padding-bottom: calc(16px + var(--safe-bottom));
 }
 
+.reader-shell.fullscreen-mode .reader-viewport {
+  padding: calc(4px + var(--safe-top)) calc(4px + var(--safe-right)) calc(4px + var(--safe-bottom)) calc(4px + var(--safe-left));
+}
+
+.fullscreen-exit-pill {
+  position: fixed;
+  top: calc(14px + var(--safe-top));
+  right: calc(14px + var(--safe-right));
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: rgba(28, 28, 30, 0.72);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  transition: opacity 0.25s ease, transform 0.15s ease, background 0.15s ease;
+}
+
+.fullscreen-exit-pill svg {
+  width: 16px;
+  height: 16px;
+}
+
+.fullscreen-exit-pill:hover {
+  background: rgba(28, 28, 30, 0.9);
+  opacity: 1 !important;
+}
+
+.fullscreen-exit-pill:active {
+  transform: scale(0.96);
+}
+
+.fullscreen-exit-pill.dimmed {
+  opacity: 0.28;
+}
+
 .reader-stage {
   display: flex;
   flex-direction: column;

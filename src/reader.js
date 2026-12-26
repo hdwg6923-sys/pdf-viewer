@@ -185,8 +185,9 @@ export class PdfReaderController {
   }
 
   computeScale(pageWidth, pageHeight, isSpreadPair) {
-    const padX = 36;
-    const padY = 120;
+    const isFullscreen = this.viewportEl.closest(".fullscreen-mode") !== null;
+    const padX = isFullscreen ? 8 : 36;
+    const padY = isFullscreen ? 8 : 120;
     const availW = Math.max(240, this.viewportEl.clientWidth - padX);
     const availH = Math.max(240, this.viewportEl.clientHeight - padY);
     const targetW = isSpreadPair ? (availW - 8) / 2 : availW;

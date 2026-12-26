@@ -1,5 +1,5 @@
 // Offline Service Worker for PDF Viewer PWA (iPadOS / Desktop)
-const CACHE_NAME = "ipad-pdf-viewer-v1";
+const CACHE_NAME = "ipad-pdf-viewer-v2";
 
 const CORE_ASSETS = [
   "./",
