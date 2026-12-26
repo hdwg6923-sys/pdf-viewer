@@ -1,0 +1,1757 @@
+// Main Controller — iOS PDF Viewer Inspired PWA (100% Local Processing)
+
+import {
+  listDocuments,
+  getDocumentMeta,
+  getDocumentBytes,
+  saveDocument,
+  updateDocumentMeta,
+  replaceDocumentBytes,
+  deleteDocument,
+  getStorageStats,
+  formatBytes,
+  generateId,
+} from "./db.js";
+import {
+  openPdfDocument,
+  renderFirstPageThumbnail,
+  PdfReaderController,
+} from "./reader.js";
+import { inspectPdfSecurity } from "./qpdf-client.js";
+import { openSecurityModal } from "./security-modal.js";
+import { createSamplePdfBytes } from "./sample-pdf.js";
+import { ICONS } from "./icons.js";
+
+/* ==========================================================================
+   GLOBAL STATE
+   ========================================================================== */
+const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
+
+function loadPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(patch) {
+  const next = { ...state.prefs, ...patch };
+  state.prefs = next;
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+const savedPrefs = loadPrefs();
+
+const state = {
+  view: "library", // library | reader
+  documents: [],
+  filter: "all", // all | recent | favorites | encrypted
+  searchQuery: "",
+  sortBy: savedPrefs.sortBy || "lastOpened",
+  viewMode: savedPrefs.viewMode || "grid",
+
+  prefs: {
+    uiTheme: savedPrefs.uiTheme || "light",
+    readingTheme: savedPrefs.readingTheme || "light",
+    layout: savedPrefs.layout || "single",
+    direction: savedPrefs.direction || "ltr",
+    coverSeparate: savedPrefs.coverSeparate !== false,
+    fitMode: savedPrefs.fitMode || "page",
+    brightness: savedPrefs.brightness ?? 100,
+  },
+
+  // Multi-tab open documents (passwords kept strictly in memory only)
+  tabs: [], // [{ docId, meta, bytes, pdfDoc, password, page, zoom, outline }]
+  activeTabId: null,
+
+  chromeHidden: false,
+  inspectorOpen: false,
+  inspectorTab: "thumbnails",
+  activePopover: null, // null | 'display' | 'search'
+
+  docSearchQuery: "",
+  docSearchResults: [],
+};
+
+/* ==========================================================================
+   DOM REFERENCES
+   ========================================================================== */
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  libraryView: $("library-view"),
+  readerView: $("reader-view"),
+  librarySidebar: $("library-sidebar"),
+  mobileSidebarBackdrop: $("mobile-sidebar-backdrop"),
+  sidebarNav: $("sidebar-nav"),
+  libraryHeading: $("library-heading"),
+  libraryContent: $("library-content"),
+  resumeTabsBar: $("resume-tabs-bar"),
+  libSearchInput: $("lib-search-input"),
+  libSortSelect: $("lib-sort-select"),
+  btnViewGrid: $("btn-view-grid"),
+  btnViewList: $("btn-view-list"),
+  btnImportPdf: $("btn-import-pdf"),
+  btnOpenSidebar: $("btn-open-sidebar"),
+  btnToggleUiTheme: $("btn-toggle-ui-theme"),
+  btnAddSampleSidebar: $("btn-add-sample-sidebar"),
+  btnAboutApp: $("btn-about-app"),
+  privacyBadge: $("privacy-badge"),
+  storageCount: $("storage-count"),
+  storageSize: $("storage-size"),
+  fileInput: $("file-input"),
+
+  readerShell: $("reader-shell"),
+  brightnessOverlay: $("brightness-overlay"),
+  readerViewport: $("reader-viewport"),
+  readerStage: $("reader-stage"),
+  readerTabbar: $("reader-tabbar"),
+  readerDocTitle: $("reader-doc-title"),
+  readerLockChip: $("reader-lock-chip"),
+  btnBackLibrary: $("btn-back-library"),
+  btnToggleInspector: $("btn-toggle-inspector"),
+  btnReaderSearch: $("btn-reader-search"),
+  btnReaderDisplay: $("btn-reader-display"),
+  btnReaderBookmark: $("btn-reader-bookmark"),
+  btnReaderSecurity: $("btn-reader-security"),
+  btnReaderExport: $("btn-reader-export"),
+  btnNavLeft: $("btn-nav-left"),
+  btnNavRight: $("btn-nav-right"),
+  scrubberRange: $("scrubber-range"),
+  scrubberPagePill: $("scrubber-page-pill"),
+  zoomIndicator: $("zoom-indicator"),
+
+  inspectorBackdrop: $("inspector-backdrop"),
+  inspectorDrawer: $("inspector-drawer"),
+  inspectorTitle: $("inspector-title"),
+  inspectorBody: $("inspector-body"),
+  btnCloseInspector: $("btn-close-inspector"),
+
+  displayPopover: $("display-popover"),
+  searchPopover: $("search-popover"),
+  toastContainer: $("toast-container"),
+  metaThemeColor: $("meta-theme-color"),
+};
+
+let readerController = null;
+let thumbObserver = null;
+
+/* ==========================================================================
+   UTILITIES
+   ========================================================================== */
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function showToast(message, type = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${type === "error" ? "error" : ""}`;
+  el.textContent = message;
+  els.toastContainer.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.2s ease";
+    setTimeout(() => el.remove(), 220);
+  }, 2600);
+}
+
+function formatDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+}
+
+function applyUiTheme() {
+  document.documentElement.dataset.uiTheme = state.prefs.uiTheme;
+  els.metaThemeColor.setAttribute(
+    "content",
+    state.prefs.uiTheme === "dark" ? "#1C1C1E" : "#F2F2F7"
+  );
+  els.btnToggleUiTheme.innerHTML = `
+    <span class="sidebar-item-left">
+      ${state.prefs.uiTheme === "dark" ? ICONS.sun : ICONS.moon}
+      <span>${state.prefs.uiTheme === "dark" ? "ライト外観に切替" : "ダーク外観に切替"}</span>
+    </span>
+  `;
+}
+
+function applyReadingAppearance() {
+  els.readerShell.dataset.readingTheme = state.prefs.readingTheme;
+  const dim = Math.max(0, Math.min(0.65, (100 - state.prefs.brightness) / 100));
+  els.brightnessOverlay.style.opacity = String(dim);
+  els.scrubberRange.classList.toggle("rtl", state.prefs.direction === "rtl");
+}
+
+function getActiveTab() {
+  return state.tabs.find((t) => t.docId === state.activeTabId) || null;
+}
+
+async function exportPdfFile(bytes, filename) {
+  const safeName = filename.toLowerCase().endsWith(".pdf") ? filename : `${filename}.pdf`;
+  const blob = new Blob([bytes], { type: "application/pdf" });
+
+  // Use native iPadOS Share Sheet when available (saves directly to Files app / AirDrop)
+  if (navigator.canShare && typeof File !== "undefined") {
+    try {
+      const file = new File([blob], safeName, { type: "application/pdf" });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: safeName });
+        return;
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+
+  // Fallback standard browser download
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showToast(`「${safeName}」を書き出しました`);
+}
+
+/* ==========================================================================
+   PASSWORD PROMPT MODAL (iOS Alert Sheet Style)
+   ========================================================================== */
+function promptPasswordModal(docName, errorMessage = "") {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = `
+      <div class="modal-sheet compact" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="color:var(--warning);display:inline-flex;width:20px;height:20px;">${ICONS.lock}</span>
+            <h2>パスワードが必要です</h2>
+          </div>
+          <button class="icon-btn subtle" id="pw-close" aria-label="閉じる">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          <div style="font-size:14px;color:var(--text-secondary);">
+            「<strong>${escapeHtml(docName)}</strong>」を開くためのパスワードを入力してください。
+          </div>
+          ${errorMessage ? `<div class="status-banner danger"><span>${escapeHtml(errorMessage)}</span></div>` : ""}
+          <input id="pw-input" class="ios-input" type="password" placeholder="パスワードを入力" autocomplete="off" />
+          <div style="font-size:12px;color:var(--text-tertiary);">
+            ※ 入力したパスワードは端末に保存されず、この画面を閉じると破棄されます。
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="secondary-btn" id="pw-cancel">キャンセル</button>
+          <button class="primary-btn" id="pw-ok">ロック解除</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const input = backdrop.querySelector("#pw-input");
+    setTimeout(() => input.focus(), 40);
+
+    const finish = (val) => {
+      backdrop.remove();
+      resolve(val);
+    };
+
+    backdrop.querySelector("#pw-close").addEventListener("click", () => finish(null));
+    backdrop.querySelector("#pw-cancel").addEventListener("click", () => finish(null));
+    backdrop.querySelector("#pw-ok").addEventListener("click", () => finish(input.value));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(input.value);
+      if (e.key === "Escape") finish(null);
+    });
+  });
+}
+
+/* ==========================================================================
+   INFO / LICENSES / IPAD INSTALL GUIDE MODAL
+   ========================================================================== */
+function openAboutModal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2>このアプリについて・ライセンス</h2>
+        <button class="icon-btn subtle" id="about-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="ios-group">
+          <div class="ios-group-title">iPadホーム画面への追加方法（PWA）</div>
+          <div class="ios-group-card">
+            <div class="ios-row vertical">
+              <div class="ios-row-label">1. iPadのSafariでこのアプリを開く</div>
+              <div class="ios-row-label">2. 画面右上の共有ボタン（□↑）をタップ</div>
+              <div class="ios-row-label">3.「ホーム画面に追加」を選択</div>
+              <div class="ios-row-desc">以降はアドレスバーなしのフルスクリーンで起動し、オフラインでも読書・セキュリティ変更が可能です。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ios-group">
+          <div class="ios-group-title">プライバシーとセキュリティ</div>
+          <div class="ios-group-card">
+            <div class="ios-row vertical">
+              <div class="ios-row-label">100% 端末内ローカル処理</div>
+              <div class="ios-row-desc">読み込んだPDF、しおり、パスワード、暗号化・復号の処理はすべてお使いのブラウザ（IndexedDB / WebAssembly）内で完結し、外部サーバーへ送信されることはありません。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ios-group">
+          <div class="ios-group-title">オープンソースライセンス</div>
+          <div class="ios-group-card">
+            <div class="ios-row vertical">
+              <div class="ios-row-label">PDF.js (pdfjs-dist 4.10.38)</div>
+              <div class="ios-row-desc">Copyright Mozilla and individual contributors — Apache License 2.0</div>
+            </div>
+            <div class="ios-row vertical">
+              <div class="ios-row-label">QPDF / qpdf-wasm (0.3.1)</div>
+              <div class="ios-row-desc">Copyright Jay Berkenbilt and QPDF contributors — Apache License 2.0</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="primary-btn" id="about-ok">閉じる</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#about-close").addEventListener("click", close);
+  backdrop.querySelector("#about-ok").addEventListener("click", close);
+}
+
+/* ==========================================================================
+   LIBRARY IMPORT & MANAGEMENT
+   ========================================================================== */
+async function importFiles(fileList) {
+  const files = Array.from(fileList || []).filter(
+    (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+  );
+  if (!files.length) {
+    showToast("PDFファイルを選択してください", "error");
+    return;
+  }
+
+  let addedCount = 0;
+  let lastDocId = null;
+
+  for (const file of files) {
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const doc = await addPdfBytesToLibrary(file.name, bytes);
+      lastDocId = doc.id;
+      addedCount++;
+    } catch (err) {
+      console.error(err);
+      showToast(`「${file.name}」の読み込みに失敗しました`, "error");
+    }
+  }
+
+  await refreshLibrary();
+  if (addedCount === 1 && lastDocId) {
+    showToast("ライブラリに追加しました");
+    openDocumentInReader(lastDocId);
+  } else if (addedCount > 1) {
+    showToast(`${addedCount} 件のPDFをライブラリに追加しました`);
+  }
+}
+
+async function addPdfBytesToLibrary(name, bytes, extraMeta = {}) {
+  const id = generateId();
+  let thumbnail = null;
+  let numPages = 0;
+  let encrypted = false;
+
+  // Check encryption status with qpdf worker
+  try {
+    const secInfo = await inspectPdfSecurity(bytes, extraMeta._sessionPassword || "");
+    encrypted = Boolean(secInfo.encrypted);
+  } catch {
+    // fallback to PDF.js detection
+  }
+
+  try {
+    const preview = await renderFirstPageThumbnail(bytes, extraMeta._sessionPassword || "");
+    thumbnail = preview.thumbnail;
+    numPages = preview.numPages;
+    if (preview.encrypted) encrypted = true;
+  } catch {
+    // Thumbnail optional for locked or unusual PDFs
+  }
+
+  const now = Date.now();
+  const meta = {
+    id,
+    name: name.endsWith(".pdf") ? name : `${name}.pdf`,
+    size: bytes.byteLength,
+    numPages,
+    lastPage: 1,
+    bookmarks: [],
+    favorite: false,
+    encrypted,
+    thumbnail,
+    createdAt: now,
+    updatedAt: now,
+    lastOpenedAt: now,
+    ...extraMeta,
+  };
+  delete meta._sessionPassword;
+
+  await saveDocument(meta, bytes);
+  return meta;
+}
+
+async function addSampleDocument() {
+  try {
+    const bytes = createSamplePdfBytes();
+    const meta = await addPdfBytesToLibrary("PDF Viewer 使い方ガイド（サンプル）.pdf", bytes);
+    await refreshLibrary();
+    showToast("サンプルPDFを追加しました");
+    openDocumentInReader(meta.id);
+  } catch (err) {
+    console.error(err);
+    showToast("サンプルPDFの作成に失敗しました", "error");
+  }
+}
+
+async function refreshLibrary() {
+  state.documents = await listDocuments();
+  renderSidebar();
+  renderLibraryContent();
+  renderResumeTabsBar();
+  const stats = await getStorageStats();
+  els.storageCount.textContent = `${stats.count} 件の書類`;
+  els.storageSize.textContent = formatBytes(stats.totalBytes);
+}
+
+function getFilteredDocuments() {
+  let docs = [...state.documents];
+  if (state.filter === "recent") {
+    docs = docs.filter((d) => d.lastOpenedAt).sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0)).slice(0, 20);
+  } else if (state.filter === "favorites") {
+    docs = docs.filter((d) => d.favorite);
+  } else if (state.filter === "encrypted") {
+    docs = docs.filter((d) => d.encrypted);
+  }
+
+  const q = state.searchQuery.trim().toLowerCase();
+  if (q) {
+    docs = docs.filter((d) => (d.name || "").toLowerCase().includes(q));
+  }
+
+  if (state.sortBy === "name") {
+    docs.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ja"));
+  } else if (state.sortBy === "updated") {
+    docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } else {
+    docs.sort((a, b) => (b.lastOpenedAt || b.updatedAt || 0) - (a.lastOpenedAt || a.updatedAt || 0));
+  }
+  return docs;
+}
+
+function renderSidebar() {
+  const allCount = state.documents.length;
+  const favCount = state.documents.filter((d) => d.favorite).length;
+  const encCount = state.documents.filter((d) => d.encrypted).length;
+
+  const items = [
+    { key: "all", label: "すべての書類", icon: ICONS.folder, count: allCount },
+    { key: "recent", label: "最近読んだ本", icon: ICONS.clock, count: Math.min(allCount, 20) },
+    { key: "favorites", label: "お気に入り", icon: ICONS.star, count: favCount },
+    { key: "encrypted", label: "保護されたPDF", icon: ICONS.lock, count: encCount },
+  ];
+
+  els.sidebarNav.innerHTML = items
+    .map(
+      (it) => `
+      <button type="button" class="sidebar-item ${state.filter === it.key ? "active" : ""}" data-filter="${it.key}">
+        <span class="sidebar-item-left">
+          ${it.icon}
+          <span>${it.label}</span>
+        </span>
+        <span class="sidebar-count">${it.count}</span>
+      </button>
+    `
+    )
+    .join("");
+
+  const activeItem = items.find((i) => i.key === state.filter) || items[0];
+  els.libraryHeading.textContent = activeItem.label;
+
+  els.sidebarNav.querySelectorAll("[data-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.filter = btn.dataset.filter;
+      closeMobileSidebar();
+      renderSidebar();
+      renderLibraryContent();
+    });
+  });
+}
+
+function renderResumeTabsBar() {
+  if (!state.tabs.length) {
+    els.resumeTabsBar.classList.add("hidden");
+    return;
+  }
+  els.resumeTabsBar.classList.remove("hidden");
+  els.resumeTabsBar.innerHTML = `
+    <span style="font-size:12px;font-weight:600;color:var(--text-tertiary);white-space:nowrap;">開いているタブ:</span>
+    ${state.tabs
+      .map(
+        (t) => `
+      <button type="button" class="resume-tab-chip" data-resume-tab="${t.docId}">
+        <span style="display:inline-flex;width:14px;height:14px;">${ICONS.doc}</span>
+        <span>${escapeHtml(t.meta.name)}</span>
+      </button>
+    `
+      )
+      .join("")}
+  `;
+
+  els.resumeTabsBar.querySelectorAll("[data-resume-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchToTab(btn.dataset.resumeTab);
+      showReaderView();
+    });
+  });
+}
+
+function renderLibraryContent() {
+  const docs = getFilteredDocuments();
+
+  if (!docs.length) {
+    const isEmptyLibrary = state.documents.length === 0;
+    els.libraryContent.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-state-icon">${ICONS.doc}</div>
+        <h2>${isEmptyLibrary ? "ライブラリにPDFがありません" : "該当する書類がありません"}</h2>
+        <p>${
+          isEmptyLibrary
+            ? "iPadやPCからPDFファイルを追加して読書を始められます。ドラッグ＆ドロップにも対応しています。"
+            : "検索条件やフィルターを変更してみてください。"
+        }</p>
+        ${
+          isEmptyLibrary
+            ? `
+          <div class="empty-actions">
+            <button type="button" class="primary-btn" id="empty-import-btn">${ICONS.plus}<span>PDFを追加</span></button>
+            <button type="button" class="secondary-btn" id="empty-sample-btn">${ICONS.doc}<span>サンプルPDFで試す</span></button>
+          </div>`
+            : ""
+        }
+      </div>
+    `;
+    const empImp = els.libraryContent.querySelector("#empty-import-btn");
+    const empSample = els.libraryContent.querySelector("#empty-sample-btn");
+    if (empImp) empImp.addEventListener("click", () => els.fileInput.click());
+    if (empSample) empSample.addEventListener("click", addSampleDocument);
+    return;
+  }
+
+  if (state.viewMode === "list") {
+    els.libraryContent.innerHTML = `
+      <div class="doc-list">
+        ${docs
+          .map((d) => {
+            const prog = d.numPages ? `${d.lastPage || 1} / ${d.numPages} ページ` : "ページ数未取得";
+            return `
+            <div class="doc-row" data-doc-id="${d.id}">
+              <div class="doc-row-thumb">
+                ${d.thumbnail ? `<img src="${d.thumbnail}" alt="" />` : `<span style="width:20px;height:20px;color:var(--text-tertiary);">${d.encrypted ? ICONS.lock : ICONS.doc}</span>`}
+              </div>
+              <div class="doc-row-main">
+                <div class="doc-row-title">
+                  ${d.encrypted ? `<span style="width:14px;height:14px;color:var(--warning);display:inline-flex;">${ICONS.lock}</span>` : ""}
+                  <span>${escapeHtml(d.name)}</span>
+                  ${d.favorite ? `<span style="width:14px;height:14px;color:var(--warning);display:inline-flex;">${ICONS.starFilled}</span>` : ""}
+                </div>
+                <div class="doc-row-sub">${prog} ・ ${formatBytes(d.size)} ・ ${formatDate(d.updatedAt)}</div>
+              </div>
+              <button type="button" class="doc-more-btn" data-doc-menu="${d.id}" aria-label="操作メニュー">${ICONS.more}</button>
+            </div>
+          `;
+          })
+          .join("")}
+      </div>
+    `;
+  } else {
+    els.libraryContent.innerHTML = `
+      <div class="doc-grid">
+        ${docs
+          .map((d) => {
+            const pct = d.numPages ? Math.round(((d.lastPage || 1) / d.numPages) * 100) : 0;
+            const pageLabel = d.numPages ? `${d.lastPage || 1} / ${d.numPages} P` : formatBytes(d.size);
+            return `
+            <article class="doc-card" data-doc-id="${d.id}">
+              <div class="doc-thumb-wrap">
+                ${
+                  d.thumbnail
+                    ? `<img src="${d.thumbnail}" alt="${escapeHtml(d.name)}" />`
+                    : `<div class="doc-thumb-placeholder">
+                         ${d.encrypted ? ICONS.lock : ICONS.doc}
+                         <span>${d.encrypted ? "パスワード保護" : "PDF"}</span>
+                       </div>`
+                }
+                <div class="doc-badges">
+                  ${d.encrypted ? `<span class="badge-pill badge-lock">保護あり</span>` : `<span></span>`}
+                  ${d.favorite ? `<span class="badge-pill badge-fav">★</span>` : `<span></span>`}
+                </div>
+                ${
+                  d.numPages > 1
+                    ? `<div class="doc-progress-track"><div class="doc-progress-fill" style="width:${pct}%"></div></div>`
+                    : ""
+                }
+              </div>
+              <div class="doc-meta">
+                <div class="doc-info">
+                  <div class="doc-name">${escapeHtml(d.name)}</div>
+                  <div class="doc-sub">${pageLabel} ・ ${formatBytes(d.size)}</div>
+                </div>
+                <button type="button" class="doc-more-btn" data-doc-menu="${d.id}" aria-label="操作メニュー">${ICONS.more}</button>
+              </div>
+            </article>
+          `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  els.libraryContent.querySelectorAll("[data-doc-id]").forEach((card) => {
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-doc-menu]")) return;
+      openDocumentInReader(card.dataset.docId);
+    });
+  });
+
+  els.libraryContent.querySelectorAll("[data-doc-menu]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openDocActionSheet(btn.dataset.docMenu);
+    });
+  });
+}
+
+function openDocActionSheet(docId) {
+  const doc = state.documents.find((d) => d.id === docId);
+  if (!doc) return;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-sheet compact" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(doc.name)}</h2>
+        <button class="icon-btn subtle" id="act-close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body" style="padding:12px;">
+        <div class="ios-group-card">
+          <div class="action-menu-list">
+            <button class="action-menu-item" data-act="open"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.doc}</span><span>リーダーで開く</span></button>
+            <button class="action-menu-item" data-act="security"><span style="width:19px;height:19px;color:var(--accent);">${ICONS.shieldLock}</span><span>セキュリティ設定を変更</span></button>
+            <button class="action-menu-item" data-act="favorite"><span style="width:19px;height:19px;color:var(--warning);">${doc.favorite ? ICONS.starFilled : ICONS.star}</span><span>${doc.favorite ? "お気に入りを解除" : "お気に入りに追加"}</span></button>
+            <button class="action-menu-item" data-act="rename"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.edit}</span><span>名前を変更</span></button>
+            <button class="action-menu-item" data-act="export"><span style="width:19px;height:19px;color:var(--text-secondary);">${ICONS.share}</span><span>ファイルとして書き出し</span></button>
+            <button class="action-menu-item danger" data-act="delete"><span style="width:19px;height:19px;">${ICONS.trash}</span><span>ライブラリから削除</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  backdrop.querySelector("#act-close").addEventListener("click", close);
+
+  backdrop.querySelectorAll("[data-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.act;
+      close();
+
+      if (act === "open") {
+        openDocumentInReader(docId);
+      } else if (act === "security") {
+        const bytes = await getDocumentBytes(docId);
+        if (!bytes) return showToast("ファイルが見つかりません", "error");
+        const existingTab = state.tabs.find((t) => t.docId === docId);
+        openSecurityFlow(doc, bytes, existingTab?.password || "");
+      } else if (act === "favorite") {
+        await updateDocumentMeta(docId, { favorite: !doc.favorite });
+        await refreshLibrary();
+        showToast(doc.favorite ? "お気に入りを解除しました" : "お気に入りに追加しました");
+      } else if (act === "rename") {
+        const nextName = window.prompt("新しいファイル名を入力してください", doc.name);
+        if (nextName && nextName.trim()) {
+          const finalName = nextName.trim().toLowerCase().endsWith(".pdf")
+            ? nextName.trim()
+            : `${nextName.trim()}.pdf`;
+          await updateDocumentMeta(docId, { name: finalName });
+          const openTab = state.tabs.find((t) => t.docId === docId);
+          if (openTab) openTab.meta.name = finalName;
+          await refreshLibrary();
+          renderTabBar();
+          showToast("名前を変更しました");
+        }
+      } else if (act === "export") {
+        const bytes = await getDocumentBytes(docId);
+        if (bytes) exportPdfFile(bytes, doc.name);
+      } else if (act === "delete") {
+        if (window.confirm(`「${doc.name}」をライブラリから削除しますか？`)) {
+          await closeTab(docId, false);
+          await deleteDocument(docId);
+          await refreshLibrary();
+          showToast("削除しました");
+        }
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   READER VIEW & MULTI-TAB MANAGEMENT
+   ========================================================================== */
+function showLibraryView() {
+  state.view = "library";
+  closePopovers();
+  closeInspector();
+  els.readerView.classList.add("hidden");
+  els.libraryView.classList.remove("hidden");
+  refreshLibrary();
+}
+
+function showReaderView() {
+  state.view = "reader";
+  els.libraryView.classList.add("hidden");
+  els.readerView.classList.remove("hidden");
+}
+
+async function openDocumentInReader(docId) {
+  const existing = state.tabs.find((t) => t.docId === docId);
+  if (existing) {
+    await switchToTab(docId);
+    showReaderView();
+    return;
+  }
+
+  const meta = await getDocumentMeta(docId);
+  const bytes = await getDocumentBytes(docId);
+  if (!meta || !bytes) {
+    showToast("PDFデータの読み込みに失敗しました", "error");
+    return;
+  }
+
+  let password = "";
+  let pdfDoc = null;
+  let errorHint = "";
+
+  while (!pdfDoc) {
+    try {
+      pdfDoc = await openPdfDocument(bytes, password);
+    } catch (err) {
+      if (err?.name === "PasswordException") {
+        const entered = await promptPasswordModal(meta.name, errorHint);
+        if (entered === null) return; // cancelled
+        password = entered;
+        errorHint = "パスワードが正しくありません。もう一度お試しください。";
+      } else {
+        console.error(err);
+        showToast("このPDFを開けませんでした（破損している可能性があります）", "error");
+        return;
+      }
+    }
+  }
+
+  // Update metadata (page count, lastOpenedAt, thumbnail if missing)
+  const patch = { numPages: pdfDoc.numPages, lastOpenedAt: Date.now() };
+  if (password) patch.encrypted = true;
+  if (!meta.thumbnail) {
+    try {
+      const thumb = await renderFirstPageThumbnail(bytes, password);
+      if (thumb.thumbnail) patch.thumbnail = thumb.thumbnail;
+    } catch {
+      // ignore
+    }
+  }
+  const updatedMeta = (await updateDocumentMeta(docId, patch)) || { ...meta, ...patch };
+
+  const tab = {
+    docId,
+    meta: updatedMeta,
+    bytes,
+    pdfDoc,
+    password,
+    page: Math.max(1, Math.min(updatedMeta.lastPage || 1, pdfDoc.numPages)),
+    zoom: 1.0,
+    outline: null,
+  };
+  state.tabs.push(tab);
+  await switchToTab(docId);
+  showReaderView();
+}
+
+async function switchToTab(docId) {
+  const tab = state.tabs.find((t) => t.docId === docId);
+  if (!tab) return;
+
+  state.activeTabId = docId;
+  state.docSearchQuery = "";
+  state.docSearchResults = [];
+  closePopovers();
+  closeInspector();
+
+  els.readerDocTitle.textContent = tab.meta.name;
+  els.readerLockChip.classList.toggle("hidden", !tab.meta.encrypted);
+  els.readerLockChip.innerHTML = `${ICONS.lock.replace('viewBox="0 0 24 24"', 'viewBox="0 0 24 24" width="12" height="12"')}<span>保護中</span>`;
+
+  renderTabBar();
+  applyReadingAppearance();
+
+  await readerController.setDocument(tab.pdfDoc, tab.page, {
+    layout: state.prefs.layout,
+    direction: state.prefs.direction,
+    coverSeparate: state.prefs.coverSeparate,
+    fitMode: state.prefs.fitMode,
+    zoom: tab.zoom,
+  });
+
+  updateReaderControlsUI();
+}
+
+async function closeTab(docId, navigateIfEmpty = true) {
+  const idx = state.tabs.findIndex((t) => t.docId === docId);
+  if (idx === -1) return;
+  const [removed] = state.tabs.splice(idx, 1);
+  try {
+    await removed.pdfDoc?.destroy();
+  } catch {
+    // ignore
+  }
+
+  if (state.activeTabId === docId) {
+    if (state.tabs.length) {
+      const nextTab = state.tabs[Math.max(0, idx - 1)];
+      await switchToTab(nextTab.docId);
+    } else {
+      state.activeTabId = null;
+      await readerController.setDocument(null, 1);
+      if (navigateIfEmpty) showLibraryView();
+    }
+  } else {
+    renderTabBar();
+  }
+}
+
+function renderTabBar() {
+  const showTabs = state.tabs.length >= 2;
+  els.readerTabbar.classList.toggle("hidden", !showTabs);
+  els.readerShell.classList.toggle("has-tabs", showTabs);
+  if (!showTabs) return;
+
+  els.readerTabbar.innerHTML = state.tabs
+    .map(
+      (t) => `
+      <div class="reader-tab ${t.docId === state.activeTabId ? "active" : ""}" data-tab-id="${t.docId}" role="tab">
+        <span class="reader-tab-label">${escapeHtml(t.meta.name)}</span>
+        <button type="button" class="reader-tab-close" data-tab-close="${t.docId}" aria-label="タブを閉じる">${ICONS.close}</button>
+      </div>
+    `
+    )
+    .join("");
+
+  els.readerTabbar.querySelectorAll("[data-tab-id]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-tab-close]")) return;
+      switchToTab(el.dataset.tabId);
+    });
+  });
+
+  els.readerTabbar.querySelectorAll("[data-tab-close]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeTab(btn.dataset.tabClose, true);
+    });
+  });
+}
+
+function updateReaderControlsUI() {
+  const tab = getActiveTab();
+  if (!tab) return;
+
+  const numPages = tab.pdfDoc.numPages;
+  const page = readerController.currentPage;
+  tab.page = page;
+
+  els.scrubberRange.min = "1";
+  els.scrubberRange.max = String(numPages);
+  els.scrubberRange.value = String(page);
+  els.scrubberPagePill.textContent = `${page} / ${numPages}`;
+
+  const bookmarks = tab.meta.bookmarks || [];
+  const isBookmarked = bookmarks.some((b) => b.page === page);
+  els.btnReaderBookmark.innerHTML = isBookmarked ? ICONS.bookmarkFilled : ICONS.bookmark;
+  els.btnReaderBookmark.classList.toggle("active", isBookmarked);
+
+  const isContinuous = state.prefs.layout === "continuous";
+  els.btnNavLeft.classList.toggle("hidden", isContinuous);
+  els.btnNavRight.classList.toggle("hidden", isContinuous);
+}
+
+/* ==========================================================================
+   SECURITY FLOW (Works from both Reader and Library)
+   ========================================================================== */
+function openSecurityFlow(docMeta, bytes, sessionPassword = "") {
+  openSecurityModal({
+    docMeta,
+    bytes,
+    sessionPassword,
+    onApply: async ({ bytes: newBytes, encrypted, newOpenPassword, mode }) => {
+      if (mode === "export") {
+        const suffix = encrypted ? "_protected.pdf" : "_unlocked.pdf";
+        const outName = docMeta.name.replace(/\.pdf$/i, "") + suffix;
+        await exportPdfFile(newBytes, outName);
+        showToast("セキュリティ変更済みPDFを書き出しました");
+        return;
+      }
+
+      if (mode === "copy") {
+        const suffix = encrypted ? " (保護済み).pdf" : " (解除済み).pdf";
+        const copyName = docMeta.name.replace(/\.pdf$/i, "") + suffix;
+        const created = await addPdfBytesToLibrary(copyName, newBytes, {
+          _sessionPassword: newOpenPassword,
+          encrypted,
+        });
+        await refreshLibrary();
+        showToast(`別名コピー「${created.name}」を保存しました`);
+        if (state.view === "reader") {
+          await openDocumentInReader(created.id);
+        }
+        return;
+      }
+
+      // Overwrite existing document in IndexedDB
+      let thumbnail = docMeta.thumbnail;
+      try {
+        const preview = await renderFirstPageThumbnail(newBytes, newOpenPassword);
+        if (preview.thumbnail) thumbnail = preview.thumbnail;
+      } catch {
+        // keep previous thumbnail if any
+      }
+
+      const updatedMeta = await replaceDocumentBytes(docMeta.id, newBytes, {
+        encrypted,
+        thumbnail,
+      });
+
+      // If this document is currently open in a tab, reload it seamlessly at the same page!
+      const openTab = state.tabs.find((t) => t.docId === docMeta.id);
+      if (openTab) {
+        const keepPage = openTab.page;
+        try {
+          await openTab.pdfDoc?.destroy();
+        } catch {
+          // ignore
+        }
+        openTab.bytes = newBytes;
+        openTab.password = newOpenPassword;
+        openTab.meta = updatedMeta;
+        openTab.pdfDoc = await openPdfDocument(newBytes, newOpenPassword);
+        openTab.outline = null;
+
+        if (state.activeTabId === docMeta.id) {
+          await switchToTab(docMeta.id);
+          await readerController.goToPage(keepPage);
+        }
+      }
+
+      await refreshLibrary();
+      showToast(
+        encrypted
+          ? "PDFのセキュリティ設定を更新しました"
+          : "PDFのセキュリティ保護を解除しました"
+      );
+    },
+  });
+}
+
+/* ==========================================================================
+   INSPECTOR DRAWER (Thumbnails / Outline / Bookmarks)
+   ========================================================================== */
+function openInspector() {
+  closePopovers();
+  state.inspectorOpen = true;
+  els.inspectorBackdrop.classList.remove("hidden");
+  els.inspectorDrawer.classList.add("open");
+  els.btnToggleInspector.classList.add("active");
+  renderInspectorBody();
+}
+
+function closeInspector() {
+  state.inspectorOpen = false;
+  els.inspectorBackdrop.classList.add("hidden");
+  els.inspectorDrawer.classList.remove("open");
+  els.btnToggleInspector.classList.remove("active");
+  if (thumbObserver) {
+    thumbObserver.disconnect();
+    thumbObserver = null;
+  }
+}
+
+async function renderInspectorBody() {
+  const tab = getActiveTab();
+  if (!tab) return;
+
+  if (thumbObserver) {
+    thumbObserver.disconnect();
+    thumbObserver = null;
+  }
+
+  document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.inspectorTab === state.inspectorTab);
+  });
+
+  if (state.inspectorTab === "thumbnails") {
+    els.inspectorTitle.textContent = `サムネイル (${tab.pdfDoc.numPages}P)`;
+    const grid = document.createElement("div");
+    grid.className = "thumb-grid";
+
+    for (let p = 1; p <= tab.pdfDoc.numPages; p++) {
+      const item = document.createElement("div");
+      item.className = `thumb-item ${p === readerController.currentPage ? "active" : ""}`;
+      item.dataset.thumbPage = String(p);
+      item.innerHTML = `
+        <div class="thumb-box"><canvas></canvas></div>
+        <span class="thumb-num">${p}</span>
+      `;
+      item.addEventListener("click", () => {
+        readerController.goToPage(p);
+        closeInspector();
+      });
+      grid.appendChild(item);
+    }
+
+    els.inspectorBody.innerHTML = "";
+    els.inspectorBody.appendChild(grid);
+
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target;
+          if (el.dataset.rendered === "1") continue;
+          el.dataset.rendered = "1";
+          const pageNum = Number(el.dataset.thumbPage);
+          const canvas = el.querySelector("canvas");
+          readerController.renderThumbnailToCanvas(pageNum, canvas).catch(() => {});
+        }
+      },
+      { root: els.inspectorBody, rootMargin: "200px 0px" }
+    );
+
+    grid.querySelectorAll(".thumb-item").forEach((el) => thumbObserver.observe(el));
+
+    const activeEl = grid.querySelector(".thumb-item.active");
+    if (activeEl) activeEl.scrollIntoView({ block: "center" });
+    return;
+  }
+
+  if (state.inspectorTab === "outline") {
+    els.inspectorTitle.textContent = "目次（アウトライン）";
+    els.inspectorBody.innerHTML = `<div style="display:flex;justify-content:center;padding:24px;"><div class="spinner"></div></div>`;
+    if (tab.outline === null) {
+      tab.outline = await readerController.getOutline();
+    }
+    if (!tab.outline.length) {
+      els.inspectorBody.innerHTML = `<div style="text-align:center;color:var(--text-tertiary);padding:32px 12px;font-size:14px;">このPDFには目次情報がありません</div>`;
+      return;
+    }
+
+    els.inspectorBody.innerHTML = `
+      <div class="outline-list">
+        ${tab.outline
+          .map(
+            (item, idx) => `
+          <button type="button" class="outline-row" data-outline-idx="${idx}" style="padding-left:${10 + Math.min(item.depth, 4) * 16}px;">
+            <span class="outline-title">${escapeHtml(item.title)}</span>
+            <span class="outline-page">${item.pageNum ?? ""}</span>
+          </button>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+    els.inspectorBody.querySelectorAll("[data-outline-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = tab.outline[Number(btn.dataset.outlineIdx)];
+        if (item?.pageNum) {
+          readerController.goToPage(item.pageNum);
+          closeInspector();
+        }
+      });
+    });
+    return;
+  }
+
+  if (state.inspectorTab === "bookmarks") {
+    els.inspectorTitle.textContent = "しおり";
+    const bookmarks = [...(tab.meta.bookmarks || [])].sort((a, b) => a.page - b.page);
+    if (!bookmarks.length) {
+      els.inspectorBody.innerHTML = `<div style="text-align:center;color:var(--text-tertiary);padding:32px 12px;font-size:14px;">しおりはまだありません。<br/>右上のしおりアイコンから追加できます。</div>`;
+      return;
+    }
+    els.inspectorBody.innerHTML = `
+      <div class="bookmark-list">
+        ${bookmarks
+          .map(
+            (bm) => `
+          <div class="bookmark-row" data-bm-page="${bm.page}" style="cursor:pointer;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+              <span style="width:16px;height:16px;color:var(--accent);display:inline-flex;">${ICONS.bookmarkFilled}</span>
+              <span class="outline-title">${escapeHtml(bm.label || `ページ ${bm.page}`)}</span>
+            </div>
+            <span class="outline-page">${bm.page} P</span>
+            <button type="button" class="icon-btn subtle" data-bm-del="${bm.page}" style="min-width:28px;height:28px;" aria-label="削除">${ICONS.close}</button>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+    els.inspectorBody.querySelectorAll("[data-bm-page]").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("[data-bm-del]")) return;
+        readerController.goToPage(Number(row.dataset.bmPage));
+        closeInspector();
+      });
+    });
+    els.inspectorBody.querySelectorAll("[data-bm-del]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await toggleBookmarkPage(Number(btn.dataset.bmDel));
+        renderInspectorBody();
+      });
+    });
+  }
+}
+
+async function toggleBookmarkPage(pageNum) {
+  const tab = getActiveTab();
+  if (!tab) return;
+  const current = [...(tab.meta.bookmarks || [])];
+  const exists = current.some((b) => b.page === pageNum);
+  const next = exists
+    ? current.filter((b) => b.page !== pageNum)
+    : [...current, { page: pageNum, label: `ページ ${pageNum}`, createdAt: Date.now() }];
+
+  tab.meta = (await updateDocumentMeta(tab.docId, { bookmarks: next })) || {
+    ...tab.meta,
+    bookmarks: next,
+  };
+  updateReaderControlsUI();
+  showToast(exists ? `ページ ${pageNum} のしおりを解除しました` : `ページ ${pageNum} にしおりを追加しました`);
+}
+
+/* ==========================================================================
+   POPOVERS (Display Settings & Document Search)
+   ========================================================================== */
+function closePopovers() {
+  state.activePopover = null;
+  els.displayPopover.classList.add("hidden");
+  els.searchPopover.classList.add("hidden");
+  els.btnReaderDisplay.classList.remove("active");
+  els.btnReaderSearch.classList.remove("active");
+}
+
+function togglePopover(name) {
+  if (state.activePopover === name) {
+    closePopovers();
+    return;
+  }
+  closeInspector();
+  closePopovers();
+  state.activePopover = name;
+
+  if (name === "display") {
+    renderDisplayPopover();
+    els.displayPopover.classList.remove("hidden");
+    els.btnReaderDisplay.classList.add("active");
+  } else if (name === "search") {
+    renderSearchPopover();
+    els.searchPopover.classList.remove("hidden");
+    els.btnReaderSearch.classList.add("active");
+    const input = els.searchPopover.querySelector("#doc-search-input");
+    if (input) setTimeout(() => input.focus(), 30);
+  }
+}
+
+function renderDisplayPopover() {
+  const p = state.prefs;
+  const tab = getActiveTab();
+
+  els.displayPopover.innerHTML = `
+    <div class="popover-section">
+      <span class="popover-label">ページレイアウト</span>
+      <div class="segmented">
+        <button type="button" data-layout="single" class="${p.layout === "single" ? "active" : ""}">単ページ</button>
+        <button type="button" data-layout="spread" class="${p.layout === "spread" ? "active" : ""}">見開き</button>
+        <button type="button" data-layout="continuous" class="${p.layout === "continuous" ? "active" : ""}">連続</button>
+      </div>
+    </div>
+
+    <div class="popover-section">
+      <span class="popover-label">綴じ方向（めくり方向）</span>
+      <div class="segmented">
+        <button type="button" data-dir="ltr" class="${p.direction === "ltr" ? "active" : ""}">左綴じ（横書き）</button>
+        <button type="button" data-dir="rtl" class="${p.direction === "rtl" ? "active" : ""}">右綴じ（和書・漫画）</button>
+      </div>
+    </div>
+
+    ${
+      p.layout === "spread"
+        ? `
+      <div class="toggle-row">
+        <span>表紙（1ページ目）を単独表示</span>
+        <label class="ios-switch">
+          <input id="pop-cover-sep" type="checkbox" ${p.coverSeparate ? "checked" : ""} />
+          <span class="ios-switch-slider"></span>
+        </label>
+      </div>`
+        : ""
+    }
+
+    <div class="popover-section">
+      <span class="popover-label">読書テーマ</span>
+      <div class="theme-swatches">
+        ${[
+          { key: "light", label: "ライト", bg: "#FFFFFF" },
+          { key: "sepia", label: "セピア", bg: "#EFE3CE" },
+          { key: "dark", label: "ダーク", bg: "#2C2C2E" },
+          { key: "midnight", label: "ブラック", bg: "#000000" },
+        ]
+          .map(
+            (sw) => `
+          <button type="button" class="theme-swatch ${p.readingTheme === sw.key ? "active" : ""}" data-rtheme="${sw.key}">
+            <span class="swatch-circle" style="background:${sw.bg};"></span>
+            <span>${sw.label}</span>
+          </button>
+        `
+          )
+          .join("")}
+      </div>
+    </div>
+
+    <div class="popover-section">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="popover-label">明るさ</span>
+        <span style="font-size:12px;color:var(--text-secondary);">${p.brightness}%</span>
+      </div>
+      <input id="pop-brightness" type="range" min="40" max="100" value="${p.brightness}" style="width:100%;accent-color:var(--accent);" />
+    </div>
+
+    <div class="popover-section">
+      <span class="popover-label">拡大・フィット</span>
+      <div class="zoom-row">
+        <button type="button" id="pop-zoom-out">−</button>
+        <button type="button" id="pop-fit-page" style="${p.fitMode === "page" && (tab?.zoom || 1) === 1 ? "color:var(--accent);" : ""}">全体</button>
+        <button type="button" id="pop-fit-width" style="${p.fitMode === "width" && (tab?.zoom || 1) === 1 ? "color:var(--accent);" : ""}">幅合わせ</button>
+        <button type="button" id="pop-zoom-in">＋</button>
+      </div>
+    </div>
+  `;
+
+  els.displayPopover.querySelectorAll("[data-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      savePrefs({ layout: btn.dataset.layout });
+      readerController.updateSettings({ layout: btn.dataset.layout });
+      updateReaderControlsUI();
+      renderDisplayPopover();
+    });
+  });
+
+  els.displayPopover.querySelectorAll("[data-dir]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      savePrefs({ direction: btn.dataset.dir });
+      applyReadingAppearance();
+      readerController.updateSettings({ direction: btn.dataset.dir });
+      renderDisplayPopover();
+    });
+  });
+
+  const coverCb = els.displayPopover.querySelector("#pop-cover-sep");
+  if (coverCb) {
+    coverCb.addEventListener("change", (e) => {
+      savePrefs({ coverSeparate: e.target.checked });
+      readerController.updateSettings({ coverSeparate: e.target.checked });
+    });
+  }
+
+  els.displayPopover.querySelectorAll("[data-rtheme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      savePrefs({ readingTheme: btn.dataset.rtheme });
+      applyReadingAppearance();
+      renderDisplayPopover();
+    });
+  });
+
+  els.displayPopover.querySelector("#pop-brightness").addEventListener("input", (e) => {
+    const val = Number(e.target.value);
+    savePrefs({ brightness: val });
+    applyReadingAppearance();
+    e.target.previousElementSibling.lastElementChild.textContent = `${val}%`;
+  });
+
+  els.displayPopover.querySelector("#pop-zoom-out").addEventListener("click", () => adjustZoom(-0.15));
+  els.displayPopover.querySelector("#pop-zoom-in").addEventListener("click", () => adjustZoom(0.15));
+  els.displayPopover.querySelector("#pop-fit-page").addEventListener("click", () => {
+    if (tab) tab.zoom = 1.0;
+    savePrefs({ fitMode: "page" });
+    readerController.updateSettings({ fitMode: "page", zoom: 1.0 });
+    renderDisplayPopover();
+  });
+  els.displayPopover.querySelector("#pop-fit-width").addEventListener("click", () => {
+    if (tab) tab.zoom = 1.0;
+    savePrefs({ fitMode: "width" });
+    readerController.updateSettings({ fitMode: "width", zoom: 1.0 });
+    renderDisplayPopover();
+  });
+}
+
+function adjustZoom(delta) {
+  const tab = getActiveTab();
+  if (!tab) return;
+  tab.zoom = Math.max(0.5, Math.min(3.0, Number((tab.zoom + delta).toFixed(2))));
+  readerController.updateSettings({ zoom: tab.zoom });
+}
+
+function renderSearchPopover() {
+  els.searchPopover.innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input id="doc-search-input" class="ios-input" type="search" placeholder="本文内の語句を検索..." value="${escapeHtml(state.docSearchQuery)}" />
+      <button type="button" class="primary-btn" id="doc-search-go" style="height:38px;padding:0 14px;flex-shrink:0;">検索</button>
+    </div>
+    <div id="doc-search-status" style="font-size:12px;color:var(--text-tertiary);"></div>
+    <div id="doc-search-results" class="search-results-list"></div>
+  `;
+
+  const input = els.searchPopover.querySelector("#doc-search-input");
+  const goBtn = els.searchPopover.querySelector("#doc-search-go");
+  const statusEl = els.searchPopover.querySelector("#doc-search-status");
+  const listEl = els.searchPopover.querySelector("#doc-search-results");
+
+  const paintResults = () => {
+    if (!state.docSearchQuery.trim()) {
+      statusEl.textContent = "キーワードを入力して検索できます";
+      listEl.innerHTML = "";
+      return;
+    }
+    if (!state.docSearchResults.length) {
+      statusEl.textContent = "一致する箇所が見つかりませんでした";
+      listEl.innerHTML = "";
+      return;
+    }
+    statusEl.textContent = `${state.docSearchResults.length} 件ヒット`;
+    listEl.innerHTML = state.docSearchResults
+      .map(
+        (hit, i) => `
+        <button type="button" class="search-hit" data-hit-idx="${i}">
+          <span class="search-hit-page">ページ ${hit.pageNum}</span>
+          <span class="search-hit-snippet">${escapeHtml(hit.before)}<mark>${escapeHtml(hit.match)}</mark>${escapeHtml(hit.after)}</span>
+        </button>
+      `
+      )
+      .join("");
+    listEl.querySelectorAll("[data-hit-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hit = state.docSearchResults[Number(btn.dataset.hitIdx)];
+        if (hit) {
+          readerController.goToPage(hit.pageNum, { smooth: true });
+          closePopovers();
+        }
+      });
+    });
+  };
+
+  const runSearch = async () => {
+    state.docSearchQuery = input.value;
+    if (!state.docSearchQuery.trim()) {
+      state.docSearchResults = [];
+      paintResults();
+      return;
+    }
+    statusEl.textContent = "検索中...";
+    listEl.innerHTML = "";
+    state.docSearchResults = await readerController.searchText(state.docSearchQuery);
+    paintResults();
+  };
+
+  goBtn.addEventListener("click", runSearch);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runSearch();
+  });
+
+  paintResults();
+}
+
+/* ==========================================================================
+   TOUCH GESTURES, TAP ZONES & KEYBOARD SHORTCUTS
+   ========================================================================== */
+function setupReaderInteractions() {
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartTime = 0;
+  let pointerMoved = false;
+
+  els.readerViewport.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchStartTime = Date.now();
+      pointerMoved = false;
+    },
+    { passive: true }
+  );
+
+  els.readerViewport.addEventListener(
+    "touchmove",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      if (
+        Math.abs(e.touches[0].clientX - touchStartX) > 12 ||
+        Math.abs(e.touches[0].clientY - touchStartY) > 12
+      ) {
+        pointerMoved = true;
+      }
+    },
+    { passive: true }
+  );
+
+  els.readerViewport.addEventListener(
+    "touchend",
+    (e) => {
+      if (e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      const dt = Date.now() - touchStartTime;
+
+      // Horizontal swipe to turn pages in single / spread modes
+      if (
+        state.prefs.layout !== "continuous" &&
+        dt < 450 &&
+        Math.abs(dx) > 55 &&
+        Math.abs(dx) > Math.abs(dy) * 1.4
+      ) {
+        const swipeLeft = dx < 0;
+        if (state.prefs.direction === "rtl") {
+          if (swipeLeft) readerController.prevPage();
+          else readerController.nextPage();
+        } else {
+          if (swipeLeft) readerController.nextPage();
+          else readerController.prevPage();
+        }
+      }
+    },
+    { passive: true }
+  );
+
+  // Tap zones: center toggles toolbars; left/right edges turn pages in single/spread modes
+  els.readerViewport.addEventListener("click", (e) => {
+    if (pointerMoved) return;
+    if (state.activePopover) {
+      closePopovers();
+      return;
+    }
+
+    const rect = els.readerViewport.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+
+    if (state.prefs.layout !== "continuous" && relX < 0.22) {
+      if (state.prefs.direction === "rtl") readerController.nextPage();
+      else readerController.prevPage();
+      return;
+    }
+
+    if (state.prefs.layout !== "continuous" && relX > 0.78) {
+      if (state.prefs.direction === "rtl") readerController.prevPage();
+      else readerController.nextPage();
+      return;
+    }
+
+    // Center tap toggles chrome visibility (iOS PDF Viewer style)
+    state.chromeHidden = !state.chromeHidden;
+    els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
+  });
+
+  // Floating side arrows
+  els.btnNavLeft.addEventListener("click", () => {
+    if (state.prefs.direction === "rtl") readerController.nextPage();
+    else readerController.prevPage();
+  });
+  els.btnNavRight.addEventListener("click", () => {
+    if (state.prefs.direction === "rtl") readerController.prevPage();
+    else readerController.nextPage();
+  });
+
+  // Keyboard shortcuts (iPad Smart Keyboard & Windows PC)
+  document.addEventListener("keydown", (e) => {
+    if (state.view !== "reader") return;
+    if (document.querySelector(".modal-backdrop")) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      if (state.prefs.direction === "rtl") readerController.nextPage();
+      else readerController.prevPage();
+    } else if (e.key === "ArrowRight" || e.key === " ") {
+      e.preventDefault();
+      if (state.prefs.direction === "rtl") readerController.prevPage();
+      else readerController.nextPage();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      state.chromeHidden = false;
+      els.readerShell.classList.remove("chrome-hidden");
+      togglePopover("search");
+    } else if (e.key === "+" || e.key === "=") {
+      adjustZoom(0.15);
+    } else if (e.key === "-") {
+      adjustZoom(-0.15);
+    } else if (e.key.toLowerCase() === "b") {
+      toggleBookmarkPage(readerController.currentPage);
+    } else if (e.key === "Escape") {
+      closePopovers();
+      closeInspector();
+    }
+  });
+
+  // Re-render smoothly on orientation change / window resize
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    if (state.view !== "reader" || !getActiveTab()) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => readerController.render(), 180);
+  });
+}
+
+function closeMobileSidebar() {
+  els.librarySidebar.classList.remove("open");
+  els.mobileSidebarBackdrop.classList.add("hidden");
+}
+
+/* ==========================================================================
+   INITIALIZATION
+   ========================================================================== */
+function hydrateStaticIcons() {
+  $("lib-search-icon").innerHTML = ICONS.search;
+  els.btnOpenSidebar.innerHTML = ICONS.menu;
+  els.btnViewGrid.innerHTML = ICONS.grid;
+  els.btnViewList.innerHTML = ICONS.list;
+  els.btnImportPdf.innerHTML = `${ICONS.plus}<span>PDFを追加</span>`;
+  els.btnAddSampleSidebar.innerHTML = `<span class="sidebar-item-left">${ICONS.doc}<span>サンプルPDFを追加</span></span>`;
+  els.btnAboutApp.innerHTML = `<span class="sidebar-item-left">${ICONS.info}<span>このアプリについて</span></span>`;
+  els.privacyBadge.innerHTML = `${ICONS.shield}<span>PDFとパスワードは<strong>端末内のみ</strong>で処理され、外部へ一切送信されません。</span>`;
+
+  els.btnBackLibrary.innerHTML = `${ICONS.chevronLeft}<span>ライブラリ</span>`;
+  els.btnToggleInspector.innerHTML = ICONS.sidebar;
+  els.btnReaderSearch.innerHTML = ICONS.search;
+  els.btnReaderDisplay.innerHTML = ICONS.display;
+  els.btnReaderBookmark.innerHTML = ICONS.bookmark;
+  els.btnReaderSecurity.innerHTML = ICONS.shieldLock;
+  els.btnReaderExport.innerHTML = ICONS.share;
+  els.btnNavLeft.innerHTML = ICONS.chevronLeft;
+  els.btnNavRight.innerHTML = ICONS.chevronRight;
+  els.btnCloseInspector.innerHTML = ICONS.close;
+}
+
+function bindEvents() {
+  // Library controls
+  els.btnImportPdf.addEventListener("click", () => els.fileInput.click());
+  els.fileInput.addEventListener("change", (e) => {
+    importFiles(e.target.files);
+    e.target.value = "";
+  });
+
+  els.libSearchInput.addEventListener("input", (e) => {
+    state.searchQuery = e.target.value;
+    renderLibraryContent();
+  });
+
+  els.libSortSelect.value = state.sortBy;
+  els.libSortSelect.addEventListener("change", (e) => {
+    state.sortBy = e.target.value;
+    savePrefs({ sortBy: state.sortBy });
+    renderLibraryContent();
+  });
+
+  const setViewMode = (mode) => {
+    state.viewMode = mode;
+    savePrefs({ viewMode: mode });
+    els.btnViewGrid.classList.toggle("active", mode === "grid");
+    els.btnViewList.classList.toggle("active", mode === "list");
+    renderLibraryContent();
+  };
+  els.btnViewGrid.addEventListener("click", () => setViewMode("grid"));
+  els.btnViewList.addEventListener("click", () => setViewMode("list"));
+  els.btnViewGrid.classList.toggle("active", state.viewMode === "grid");
+  els.btnViewList.classList.toggle("active", state.viewMode === "list");
+
+  els.btnOpenSidebar.addEventListener("click", () => {
+    els.librarySidebar.classList.add("open");
+    els.mobileSidebarBackdrop.classList.remove("hidden");
+  });
+  els.mobileSidebarBackdrop.addEventListener("click", closeMobileSidebar);
+
+  els.btnToggleUiTheme.addEventListener("click", () => {
+    const next = state.prefs.uiTheme === "dark" ? "light" : "dark";
+    savePrefs({ uiTheme: next });
+    applyUiTheme();
+  });
+
+  els.btnAddSampleSidebar.addEventListener("click", () => {
+    closeMobileSidebar();
+    addSampleDocument();
+  });
+
+  els.btnAboutApp.addEventListener("click", () => {
+    closeMobileSidebar();
+    openAboutModal();
+  });
+
+  // Drag & drop PDFs anywhere on Library view
+  ["dragenter", "dragover"].forEach((ev) => {
+    els.libraryContent.addEventListener(ev, (e) => {
+      e.preventDefault();
+      els.libraryContent.classList.add("drag-over");
+    });
+  });
+  ["dragleave", "drop"].forEach((ev) => {
+    els.libraryContent.addEventListener(ev, (e) => {
+      e.preventDefault();
+      els.libraryContent.classList.remove("drag-over");
+    });
+  });
+  els.libraryContent.addEventListener("drop", (e) => {
+    if (e.dataTransfer?.files?.length) {
+      importFiles(e.dataTransfer.files);
+    }
+  });
+
+  // Reader toolbar buttons
+  els.btnBackLibrary.addEventListener("click", showLibraryView);
+  els.btnToggleInspector.addEventListener("click", () => {
+    if (state.inspectorOpen) closeInspector();
+    else openInspector();
+  });
+  els.btnCloseInspector.addEventListener("click", closeInspector);
+  els.inspectorBackdrop.addEventListener("click", closeInspector);
+
+  document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.inspectorTab = btn.dataset.inspectorTab;
+      renderInspectorBody();
+    });
+  });
+
+  els.btnReaderSearch.addEventListener("click", () => togglePopover("search"));
+  els.btnReaderDisplay.addEventListener("click", () => togglePopover("display"));
+  els.btnReaderBookmark.addEventListener("click", () => {
+    toggleBookmarkPage(readerController.currentPage);
+  });
+
+  const openCurrentSecurity = () => {
+    const tab = getActiveTab();
+    if (!tab) return;
+    closePopovers();
+    closeInspector();
+    openSecurityFlow(tab.meta, tab.bytes, tab.password);
+  };
+  els.btnReaderSecurity.addEventListener("click", openCurrentSecurity);
+  els.readerLockChip.addEventListener("click", openCurrentSecurity);
+
+  els.btnReaderExport.addEventListener("click", () => {
+    const tab = getActiveTab();
+    if (tab) exportPdfFile(tab.bytes, tab.meta.name);
+  });
+
+  // Bottom Scrubber
+  els.scrubberRange.addEventListener("input", (e) => {
+    const tab = getActiveTab();
+    if (!tab) return;
+    els.scrubberPagePill.textContent = `${e.target.value} / ${tab.pdfDoc.numPages}`;
+  });
+  els.scrubberRange.addEventListener("change", (e) => {
+    readerController.goToPage(Number(e.target.value));
+  });
+  els.scrubberPagePill.addEventListener("click", () => {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const raw = window.prompt(
+      `移動先のページ番号を入力 (1 〜 ${tab.pdfDoc.numPages})`,
+      String(readerController.currentPage)
+    );
+    if (raw) {
+      const n = parseInt(raw, 10);
+      if (!Number.isNaN(n)) readerController.goToPage(n);
+    }
+  });
+}
+
+async function init() {
+  hydrateStaticIcons();
+  applyUiTheme();
+  applyReadingAppearance();
+
+  let pageSaveTimer = null;
+  readerController = new PdfReaderController(els.readerViewport, els.readerStage, {
+    onPageChange: (page, numPages) => {
+      const tab = getActiveTab();
+      if (!tab) return;
+      tab.page = page;
+      updateReaderControlsUI();
+      clearTimeout(pageSaveTimer);
+      pageSaveTimer = setTimeout(() => {
+        updateDocumentMeta(tab.docId, { lastPage: page, numPages }).catch(() => {});
+      }, 300);
+    },
+    onZoomChange: (scale) => {
+      els.zoomIndicator.textContent = `${Math.round(scale * 100)}%`;
+    },
+  });
+
+  bindEvents();
+  setupReaderInteractions();
+  await refreshLibrary();
+
+  // Register Service Worker for full offline PWA support on iPadOS
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("SW registration skipped:", err);
+    });
+  }
+}
+
+init();

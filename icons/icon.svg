@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2997FF"/>
+      <stop offset="100%" stop-color="#0055D4"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EDF2FA"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF453A"/>
+      <stop offset="100%" stop-color="#D70015"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Page sheet -->
+  <path d="M132 88 h176 l72 72 v256 a24 24 0 0 1 -24 24 h-224 a24 24 0 0 1 -24 -24 v-304 a24 24 0 0 1 24 -24 z" fill="url(#page)"/>
+  <!-- Folded corner -->
+  <path d="M308 88 v56 a16 16 0 0 0 16 16 h56 z" fill="#D4E2F7"/>
+  <!-- Text lines -->
+  <rect x="152" y="196" width="160" height="18" rx="9" fill="#C7D6EC"/>
+  <rect x="152" y="232" width="192" height="18" rx="9" fill="#C7D6EC"/>
+  <rect x="152" y="268" width="144" height="18" rx="9" fill="#C7D6EC"/>
+  <!-- PDF Red Pill -->
+  <rect x="148" y="316" width="118" height="52" rx="14" fill="url(#badge)"/>
+  <text x="207" y="352" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="30" font-weight="800" fill="#FFFFFF" letter-spacing="1">PDF</text>
+  <!-- Security Shield Badge -->
+  <g transform="translate(310, 300)">
+    <path d="M44 0 L84 16 V48 C84 74 66 94 44 104 C22 94 4 74 4 48 V16 Z" fill="#007AFF" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round"/>
+    <rect x="31" y="44" width="26" height="22" rx="5" fill="#FFFFFF"/>
+    <path d="M36 44 V36 a8 8 0 0 1 16 0 V44" fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round"/>
+  </g>
+</svg>

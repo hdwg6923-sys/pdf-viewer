@@ -1,0 +1,32 @@
+{
+  "name": "PDF Viewer — 読書＆セキュリティ管理",
+  "short_name": "PDF Viewer",
+  "description": "iPad向けの快適な読書用PDFビューア。オフライン＆完全ローカル処理でPDFのパスワードや権限設定の変更が可能。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F2F2F7",
+  "theme_color": "#007AFF",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

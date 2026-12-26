@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>PDF Viewer — 読書＆セキュリティ管理</title>
+  <meta name="description" content="iPad向けの快適な読書用PDFビューア。オフライン＆完全ローカル処理でPDFのパスワードや権限設定の変更ができます。" />
+
+  <!-- iPadOS / iOS PWA Meta Tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="PDF Viewer" />
+  <meta name="theme-color" content="#F2F2F7" id="meta-theme-color" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+
+  <link rel="stylesheet" href="./styles/app.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- ================================================================
+         LIBRARY VIEW (iOS Document Browser)
+         ================================================================ -->
+    <section id="library-view" class="view">
+      <div class="library-shell">
+        <div id="mobile-sidebar-backdrop" class="inspector-backdrop hidden"></div>
+        <aside id="library-sidebar" class="library-sidebar" aria-label="ライブラリメニュー">
+          <div class="brand-header">
+            <img src="./icons/icon.svg" alt="PDF Viewer" />
+            <div>
+              <div class="brand-title">PDF Viewer</div>
+              <div class="brand-sub">Reader &amp; Security</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="sidebar-section-title">ライブラリ</div>
+            <nav class="sidebar-nav" id="sidebar-nav"></nav>
+          </div>
+
+          <div>
+            <div class="sidebar-section-title">アプリ設定</div>
+            <div class="sidebar-nav">
+              <button class="sidebar-item" id="btn-toggle-ui-theme" type="button"></button>
+              <button class="sidebar-item" id="btn-add-sample-sidebar" type="button"></button>
+              <button class="sidebar-item" id="btn-about-app" type="button"></button>
+            </div>
+          </div>
+
+          <div class="sidebar-footer">
+            <div class="privacy-badge" id="privacy-badge"></div>
+            <div class="storage-bar-wrap">
+              <span id="storage-count">0 件の書類</span>
+              <span id="storage-size">0 B</span>
+            </div>
+          </div>
+        </aside>
+
+        <main class="library-main">
+          <header class="library-topbar">
+            <div class="library-title-group">
+              <button class="icon-btn mobile-sidebar-btn" id="btn-open-sidebar" aria-label="メニュー"></button>
+              <h1 id="library-heading">すべての書類</h1>
+            </div>
+
+            <div class="library-controls">
+              <div class="search-field">
+                <span id="lib-search-icon" style="display:contents;"></span>
+                <input id="lib-search-input" type="search" placeholder="書類を検索..." autocomplete="off" />
+              </div>
+
+              <select id="lib-sort-select" class="sort-select" aria-label="並び替え">
+                <option value="lastOpened">最近開いた順</option>
+                <option value="updated">追加・更新順</option>
+                <option value="name">名前順</option>
+              </select>
+
+              <div class="segmented" role="group" aria-label="表示形式">
+                <button type="button" id="btn-view-grid" class="active" aria-label="グリッド表示"></button>
+                <button type="button" id="btn-view-list" aria-label="リスト表示"></button>
+              </div>
+
+              <button type="button" id="btn-import-pdf" class="primary-btn"></button>
+            </div>
+          </header>
+
+          <div id="resume-tabs-bar" class="resume-tabs-bar hidden"></div>
+
+          <div id="library-content" class="library-content"></div>
+        </main>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         READER VIEW (iOS PDF Viewer Experience)
+         ================================================================ -->
+    <section id="reader-view" class="view hidden">
+      <div id="reader-shell" class="reader-shell" data-reading-theme="light">
+        <div id="brightness-overlay" class="brightness-overlay"></div>
+
+        <!-- Floating Top Frosted Toolbar & Tabs -->
+        <header class="reader-chrome-top">
+          <div class="reader-toolbar">
+            <div class="reader-toolbar-left">
+              <button class="icon-btn" id="btn-back-library" title="ライブラリへ戻る"></button>
+              <button class="icon-btn" id="btn-toggle-inspector" title="サムネイル・目次・しおり"></button>
+            </div>
+
+            <div class="reader-title-center">
+              <span id="reader-doc-title" class="reader-doc-title">Document.pdf</span>
+              <button id="reader-lock-chip" class="reader-lock-chip hidden" title="セキュリティ設定を開く"></button>
+            </div>
+
+            <div class="reader-toolbar-right">
+              <button class="icon-btn" id="btn-reader-search" title="文書内検索"></button>
+              <button class="icon-btn" id="btn-reader-display" title="表示設定"></button>
+              <button class="icon-btn" id="btn-reader-bookmark" title="このページにしおり"></button>
+              <button class="icon-btn" id="btn-reader-security" title="PDFセキュリティ設定"></button>
+              <button class="icon-btn" id="btn-reader-export" title="共有・書き出し"></button>
+            </div>
+          </div>
+
+          <div id="reader-tabbar" class="reader-tabbar hidden"></div>
+        </header>
+
+        <!-- Main Scrollable / Tappable PDF Stage -->
+        <div id="reader-viewport" class="reader-viewport">
+          <div id="reader-stage" class="reader-stage"></div>
+        </div>
+
+        <!-- Subtle Edge Navigation Arrows -->
+        <button id="btn-nav-left" class="tap-nav-hint left" aria-label="左のページへ"></button>
+        <button id="btn-nav-right" class="tap-nav-hint right" aria-label="右のページへ"></button>
+
+        <!-- Bottom Frosted Scrubber Bar -->
+        <footer class="reader-chrome-bottom">
+          <div class="scrubber-row">
+            <button id="scrubber-page-pill" class="scrubber-page-pill" title="ページ番号を指定して移動">1 / 1</button>
+            <input id="scrubber-range" class="scrubber-range" type="range" min="1" max="1" value="1" aria-label="ページ移動スライダー" />
+            <span id="zoom-indicator" class="zoom-indicator">100%</span>
+          </div>
+        </footer>
+
+        <!-- Left Inspector Drawer (Thumbnails / Outline / Bookmarks) -->
+        <div id="inspector-backdrop" class="inspector-backdrop hidden"></div>
+        <aside id="inspector-drawer" class="inspector-drawer" aria-label="文書ナビゲーション">
+          <div class="inspector-header">
+            <div class="inspector-header-top">
+              <h3 id="inspector-title">ページ一覧</h3>
+              <button class="icon-btn subtle" id="btn-close-inspector" aria-label="閉じる"></button>
+            </div>
+            <div class="segmented" style="width:100%;">
+              <button type="button" data-inspector-tab="thumbnails" class="active">サムネイル</button>
+              <button type="button" data-inspector-tab="outline">目次</button>
+              <button type="button" data-inspector-tab="bookmarks">しおり</button>
+            </div>
+          </div>
+          <div id="inspector-body" class="inspector-body"></div>
+        </aside>
+
+        <!-- Display Settings Popover (Aa) -->
+        <div id="display-popover" class="popover hidden" role="dialog" aria-label="表示設定"></div>
+
+        <!-- Search Popover -->
+        <div id="search-popover" class="popover hidden" role="dialog" aria-label="文書内検索"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Hidden File Input -->
+  <input id="file-input" type="file" accept="application/pdf,.pdf" multiple class="hidden" />
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
