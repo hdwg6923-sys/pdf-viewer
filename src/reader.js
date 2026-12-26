@@ -242,16 +242,24 @@ export class PdfReaderController {
     return Math.max(0.25, Math.min(baseScale, 4.0));
   }
 
+  clearStageCanvases() {
+    this.stageEl.querySelectorAll("canvas").forEach((c) => {
+      c.width = 0;
+      c.height = 0;
+    });
+    this.stageEl.innerHTML = "";
+  }
+
   async render() {
     if (!this.pdfDoc) {
-      this.stageEl.innerHTML = "";
+      this.clearStageCanvases();
       return;
     }
 
     const token = ++this.renderToken;
     this.cancelAllRenders();
     this.disconnectObserver();
-    this.stageEl.innerHTML = "";
+    this.clearStageCanvases();
 
     const firstPage = await this.pdfDoc.getPage(this.currentPage);
     if (token !== this.renderToken) return;
@@ -599,6 +607,7 @@ export class PdfReaderController {
   destroy() {
     this.cancelAllRenders();
     this.disconnectObserver();
+    this.clearStageCanvases();
     this.viewportEl.removeEventListener("scroll", this.onScrollBound);
   }
 }

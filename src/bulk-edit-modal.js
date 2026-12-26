@@ -302,12 +302,19 @@ export function openBulkEditModal({
                 <option value="decrypt" ${secState.mode === "decrypt" ? "selected" : ""}>セキュリティを一括解除（復号）</option>
               </select>
             </div>
+            <div class="ios-row">
+              <div class="ios-row-label">入力中のパスワードを表示する</div>
+              <label class="ios-switch">
+                <input id="bs-show-pw" type="checkbox" ${secState.showPasswords ? "checked" : ""} />
+                <span class="ios-switch-slider"></span>
+              </label>
+            </div>
             ${
               encryptedCount > 0 || secState.mode === "decrypt"
                 ? `
               <div class="ios-row vertical">
                 <label class="ios-row-label" for="bs-cur-pw">現在の共通パスワード${secState.mode === "decrypt" ? "（必須）" : "（保護中のPDFがある場合）"}</label>
-                <input id="bs-cur-pw" class="ios-input" type="${pwType}" autocomplete="off"
+                <input id="bs-cur-pw" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="off"
                   placeholder="保護中のPDFを解除・変更するための現在のパスワード" value="${escapeHtml(secState.currentPassword)}" />
               </div>`
                 : ""
@@ -321,21 +328,14 @@ export function openBulkEditModal({
           <div class="ios-group">
             <div class="ios-group-title">新しいパスワード・権限設定</div>
             <div class="ios-group-card">
-              <div class="ios-row">
-                <div class="ios-row-label">入力中のパスワードを表示する</div>
-                <label class="ios-switch">
-                  <input id="bs-show-pw" type="checkbox" ${secState.showPasswords ? "checked" : ""} />
-                  <span class="ios-switch-slider"></span>
-                </label>
-              </div>
               <div class="ios-row vertical">
                 <label class="ios-row-label" for="bs-user-pw">閲覧パスワード（PDFを開く際に必要）</label>
-                <input id="bs-user-pw" class="ios-input" type="${pwType}" autocomplete="new-password"
+                <input id="bs-user-pw" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                   placeholder="空欄にするとパスワードなしで閲覧可能（権限のみ制限）" value="${escapeHtml(secState.userPassword)}" />
               </div>
               <div class="ios-row vertical">
                 <label class="ios-row-label" for="bs-user-pw-confirm">閲覧パスワード（確認用・再入力）</label>
-                <input id="bs-user-pw-confirm" class="ios-input" type="${pwType}" autocomplete="new-password"
+                <input id="bs-user-pw-confirm" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                   placeholder="誤入力防止のためもう一度入力" value="${escapeHtml(secState.userPasswordConfirm)}" />
               </div>
               <div class="ios-row">
@@ -353,12 +353,12 @@ export function openBulkEditModal({
                   ? `
                 <div class="ios-row vertical">
                   <label class="ios-row-label" for="bs-owner-pw">権限パスワード（設定変更・解除用）</label>
-                  <input id="bs-owner-pw" class="ios-input" type="${pwType}" autocomplete="new-password"
+                  <input id="bs-owner-pw" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                     placeholder="権限管理用パスワードを入力" value="${escapeHtml(secState.ownerPassword)}" />
                 </div>
                 <div class="ios-row vertical">
                   <label class="ios-row-label" for="bs-owner-pw-confirm">権限パスワード（確認用・再入力）</label>
-                  <input id="bs-owner-pw-confirm" class="ios-input" type="${pwType}" autocomplete="new-password"
+                  <input id="bs-owner-pw-confirm" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                     placeholder="誤入力防止のためもう一度入力" value="${escapeHtml(secState.ownerPasswordConfirm)}" />
                 </div>`
                   : ""
@@ -511,7 +511,10 @@ export function openBulkEditModal({
       if (showPw) {
         showPw.addEventListener("change", (e) => {
           secState.showPasswords = e.target.checked;
-          render();
+          const nextType = secState.showPasswords ? "text" : "password";
+          bodyEl.querySelectorAll("[data-pw-field]").forEach((inp) => {
+            inp.type = nextType;
+          });
         });
       }
       const uPw = bodyEl.querySelector("#bs-user-pw");
@@ -666,7 +669,7 @@ export function openBulkEditModal({
         render();
         return;
       }
-      if (secState.userPassword && secState.userPassword !== secState.userPasswordConfirm) {
+      if (secState.userPassword !== secState.userPasswordConfirm) {
         errorMsg = "閲覧パスワードと確認用パスワードが一致しません。";
         render();
         return;

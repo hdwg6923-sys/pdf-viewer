@@ -173,6 +173,18 @@ export async function openSecurityModal({
           : ""
       }
 
+      <div class="ios-group">
+        <div class="ios-group-card">
+          <div class="ios-row">
+            <div class="ios-row-label">入力中のパスワードを表示する</div>
+            <label class="ios-switch">
+              <input id="sec-show-pw" type="checkbox" ${formState.showPasswords ? "checked" : ""} />
+              <span class="ios-switch-slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
       ${
         needCurrentPw
           ? `
@@ -181,7 +193,7 @@ export async function openSecurityModal({
           <div class="ios-group-card">
             <div class="ios-row vertical">
               <label class="ios-row-label" for="sec-current-pw">現在の権限パスワード（閲覧用と同じ場合はそのパスワード）</label>
-              <input id="sec-current-pw" class="ios-input" type="${pwType}" autocomplete="off"
+              <input id="sec-current-pw" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="off"
                 placeholder="現在の権限パスワードを入力" value="${escapeHtml(formState.currentPassword)}" />
               <span class="ios-row-desc">${
                 isUserOnlyPassword
@@ -200,21 +212,14 @@ export async function openSecurityModal({
         <div class="ios-group">
           <div class="ios-group-title">新しいパスワード設定</div>
           <div class="ios-group-card">
-            <div class="ios-row">
-              <div class="ios-row-label">入力中のパスワードを表示する</div>
-              <label class="ios-switch">
-                <input id="sec-show-pw" type="checkbox" ${formState.showPasswords ? "checked" : ""} />
-                <span class="ios-switch-slider"></span>
-              </label>
-            </div>
             <div class="ios-row vertical">
               <label class="ios-row-label" for="sec-user-pw">閲覧パスワード（PDFを開く際に必要）</label>
-              <input id="sec-user-pw" class="ios-input" type="${pwType}" autocomplete="new-password"
+              <input id="sec-user-pw" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                 placeholder="空欄にするとパスワードなしで閲覧可能（権限のみ制限）" value="${escapeHtml(formState.userPassword)}" />
             </div>
             <div class="ios-row vertical">
               <label class="ios-row-label" for="sec-user-pw-confirm">閲覧パスワード（確認用・再入力）</label>
-              <input id="sec-user-pw-confirm" class="ios-input" type="${pwType}" autocomplete="new-password"
+              <input id="sec-user-pw-confirm" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                 placeholder="誤入力防止のためもう一度入力" value="${escapeHtml(formState.userPasswordConfirm)}" />
             </div>
             <div class="ios-row">
@@ -232,12 +237,12 @@ export async function openSecurityModal({
                 ? `
             <div class="ios-row vertical">
               <label class="ios-row-label" for="sec-owner-pw">権限パスワード（設定変更・解除用）</label>
-              <input id="sec-owner-pw" class="ios-input" type="${pwType}" autocomplete="new-password"
+              <input id="sec-owner-pw" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                 placeholder="権限管理用のパスワードを入力" value="${escapeHtml(formState.ownerPassword)}" />
             </div>
             <div class="ios-row vertical">
               <label class="ios-row-label" for="sec-owner-pw-confirm">権限パスワード（確認用・再入力）</label>
-              <input id="sec-owner-pw-confirm" class="ios-input" type="${pwType}" autocomplete="new-password"
+              <input id="sec-owner-pw-confirm" class="ios-input" data-pw-field="1" type="${pwType}" autocomplete="new-password"
                 placeholder="誤入力防止のためもう一度入力" value="${escapeHtml(formState.ownerPasswordConfirm)}" />
             </div>`
                 : ""
@@ -362,7 +367,10 @@ export async function openSecurityModal({
     if (showPwCb) {
       showPwCb.addEventListener("change", (e) => {
         formState.showPasswords = e.target.checked;
-        renderForm();
+        const nextType = formState.showPasswords ? "text" : "password";
+        bodyEl.querySelectorAll("[data-pw-field]").forEach((inp) => {
+          inp.type = nextType;
+        });
       });
     }
 
@@ -470,7 +478,7 @@ export async function openSecurityModal({
         renderForm();
         return;
       }
-      if (formState.userPassword && formState.userPassword !== formState.userPasswordConfirm) {
+      if (formState.userPassword !== formState.userPasswordConfirm) {
         errorMsg = "閲覧パスワードと確認用パスワードが一致しません。";
         renderForm();
         return;

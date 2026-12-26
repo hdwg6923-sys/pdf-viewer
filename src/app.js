@@ -26,7 +26,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.8.1";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -2968,11 +2968,19 @@ function setupReaderInteractions() {
         resetPinchState();
         const tab = getActiveTab();
         if (tab && Math.abs(finalRatio - 1.0) > 0.04) {
+          const vp = els.readerViewport;
+          const relX =
+            vp.scrollWidth > 0 ? (vp.scrollLeft + vp.clientWidth / 2) / vp.scrollWidth : 0.5;
+          const relY =
+            vp.scrollHeight > 0 ? (vp.scrollTop + vp.clientHeight / 2) / vp.scrollHeight : 0.5;
           tab.zoom = Math.max(
             0.5,
             Math.min(3.0, Number((pinchStartZoom * finalRatio).toFixed(2)))
           );
-          readerController.updateSettings({ zoom: tab.zoom });
+          readerController.updateSettings({ zoom: tab.zoom }).then(() => {
+            vp.scrollLeft = Math.max(0, relX * vp.scrollWidth - vp.clientWidth / 2);
+            vp.scrollTop = Math.max(0, relY * vp.scrollHeight - vp.clientHeight / 2);
+          });
         }
         lastTouchMoveAt = Date.now();
         if (e.touches.length === 0) wasPinchingInGesture = false;
