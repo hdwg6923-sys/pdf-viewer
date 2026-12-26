@@ -2,7 +2,7 @@
 // Network-first for app shell (HTML/JS/CSS) so iPad picks up updates immediately when online,
 // Cache-first for heavy static vendor binaries (PDF.js, cmaps, qpdf-wasm, icons) for instant offline speed.
 
-const CACHE_NAME = "ipad-pdf-viewer-v1.3.2";
+const CACHE_NAME = "ipad-pdf-viewer-v1.4.0";
 
 const CORE_ASSETS = [
   "./",
@@ -16,6 +16,7 @@ const CORE_ASSETS = [
   "./src/qpdf-client.js",
   "./src/qpdf.worker.js",
   "./src/security-modal.js",
+  "./src/bulk-edit-modal.js",
   "./src/sample-pdf.js",
   "./icons/icon.svg",
   "./icons/icon-192.png",

@@ -19,13 +19,14 @@ import {
 } from "./reader.js";
 import { inspectPdfSecurity } from "./qpdf-client.js";
 import { openSecurityModal } from "./security-modal.js";
+import { openBulkEditModal } from "./bulk-edit-modal.js";
 import { createSamplePdfBytes } from "./sample-pdf.js";
 import { ICONS } from "./icons.js";
 
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.3.2";
+const APP_VERSION = "1.4.0";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -136,7 +137,6 @@ const els = {
   btnReaderBookmark: $("btn-reader-bookmark"),
   btnReaderSecurity: $("btn-reader-security"),
   btnReaderFullscreen: $("btn-reader-fullscreen"),
-  btnExitFullscreen: $("btn-exit-fullscreen"),
   btnReaderExport: $("btn-reader-export"),
   btnNavLeft: $("btn-nav-left"),
   btnNavRight: $("btn-nav-right"),
@@ -948,6 +948,7 @@ function renderSeriesHeaderBar() {
     </div>
     <div class="series-header-actions">
       <button type="button" class="pill-toggle-btn" id="btn-series-add-more">${ICONS.plus}<span>ここに追加</span></button>
+      <button type="button" class="pill-toggle-btn active" id="btn-series-bulk-edit">${ICONS.edit}<span>一括編集</span></button>
       <button type="button" class="pill-toggle-btn" id="btn-series-move-all">${ICONS.move}<span>別シリーズへ移動</span></button>
       <button type="button" class="pill-toggle-btn" id="btn-series-rename">${ICONS.edit}<span>名前変更</span></button>
       <button type="button" class="pill-toggle-btn" id="btn-series-ungroup">${ICONS.layers}<span>シリーズ解除</span></button>
@@ -959,6 +960,10 @@ function renderSeriesHeaderBar() {
   els.seriesHeaderBar.querySelector("#btn-series-add-more").addEventListener("click", () => {
     pendingImportSeries = seriesName;
     els.fileInput.click();
+  });
+  els.seriesHeaderBar.querySelector("#btn-series-bulk-edit").addEventListener("click", () => {
+    const ordered = [...docs].sort((a, b) => nameCollator.compare(a.name || "", b.name || ""));
+    launchBulkEdit(ordered.map((d) => d.id));
   });
   els.seriesHeaderBar.querySelector("#btn-series-move-all").addEventListener("click", () => {
     openSeriesPickerModal(docs.map((d) => d.id), seriesName);
@@ -991,6 +996,10 @@ function renderSelectionActionBar() {
       <span class="selection-count-label">${count} 件選択中</span>
     </div>
     <div class="selection-action-group">
+      <button type="button" class="primary-btn" id="btn-sel-bulk-edit" style="height:36px;padding:0 14px;font-size:13.5px;" ${count === 0 ? "disabled" : ""}>
+        <span style="width:16px;height:16px;display:inline-flex;">${ICONS.edit}</span>
+        <span>一括編集</span>
+      </button>
       <button type="button" class="secondary-btn" id="btn-sel-series" style="height:36px;padding:0 14px;font-size:13.5px;" ${count === 0 ? "disabled" : ""}>
         <span style="width:16px;height:16px;display:inline-flex;">${ICONS.move}</span>
         <span>シリーズへ移動</span>
@@ -1010,6 +1019,11 @@ function renderSelectionActionBar() {
     }
     renderLibraryContent();
     renderSelectionActionBar();
+  });
+
+  els.selectionActionBar.querySelector("#btn-sel-bulk-edit").addEventListener("click", () => {
+    if (!state.selectedIds.size) return;
+    launchBulkEdit([...state.selectedIds]);
   });
 
   els.selectionActionBar.querySelector("#btn-sel-series").addEventListener("click", () => {
@@ -1819,8 +1833,60 @@ function showLibraryView() {
   refreshLibrary();
 }
 
+function launchBulkEdit(docIds) {
+  const orderedDocs = docIds
+    .map((id) => state.documents.find((d) => d.id === id))
+    .filter(Boolean)
+    .sort((a, b) => nameCollator.compare(a.name || "", b.name || ""));
+  if (!orderedDocs.length) return;
+
+  openBulkEditModal({
+    docs: orderedDocs,
+    existingSeries: getAllSeriesList(),
+    onApplyMetadata: async (updates) => {
+      for (const { id, patch } of updates) {
+        const updated = await updateDocumentMeta(id, patch);
+        const openTab = state.tabs.find((t) => t.docId === id);
+        if (openTab && updated) openTab.meta = updated;
+      }
+      renderTabBar();
+    },
+    getBytesForDoc: (id) => getDocumentBytes(id),
+    onApplySecurityOne: async (doc, newBytes, encrypted, newOpenPassword) => {
+      let thumbnail = doc.thumbnail;
+      try {
+        const preview = await renderFirstPageThumbnail(newBytes, newOpenPassword);
+        if (preview.thumbnail) thumbnail = preview.thumbnail;
+      } catch {
+        // keep previous thumbnail if any
+      }
+      const updatedMeta = await replaceDocumentBytes(doc.id, newBytes, {
+        encrypted,
+        thumbnail,
+      });
+      const openTab = state.tabs.find((t) => t.docId === doc.id);
+      if (openTab) {
+        try {
+          await openTab.pdfDoc?.destroy();
+        } catch {
+          // ignore
+        }
+        openTab.bytes = newBytes;
+        openTab.password = newOpenPassword;
+        openTab.meta = updatedMeta;
+        openTab.pdfDoc = await openPdfDocument(newBytes, newOpenPassword);
+        openTab.outline = null;
+      }
+    },
+    onComplete: async (message, type = "info") => {
+      if (state.selectionMode) setSelectionMode(false);
+      await refreshLibrary();
+      if (message) showToast(message, type);
+    },
+  });
+}
+
 let nativeFsActive = false;
-let fsDimTimer = null;
 
 async function enterFullscreen() {
   if (state.fullscreenMode) return;
@@ -1830,9 +1896,8 @@ async function enterFullscreen() {
   state.fullscreenMode = true;
   state.chromeHidden = true;
   els.readerShell.classList.add("fullscreen-mode", "chrome-hidden");
-  els.btnReaderFullscreen.classList.add("active");
-  els.btnReaderFullscreen.innerHTML = ICONS.compress;
-  els.btnExitFullscreen.classList.remove("hidden", "dimmed");
+  els.btnReaderFullscreen.classList.add("fs-exit-active");
+  els.btnReaderFullscreen.innerHTML = `${ICONS.compress}<span>全画面終了</span>`;
 
   // Try native browser Fullscreen API where supported (Desktop / Safari macOS / Android);
   // on iPadOS Safari / PWA where it may be unsupported, gracefully keep immersive fullscreen mode.
@@ -1849,12 +1914,7 @@ async function enterFullscreen() {
     nativeFsActive = false;
   }
 
-  clearTimeout(fsDimTimer);
-  fsDimTimer = setTimeout(() => {
-    if (state.fullscreenMode && state.chromeHidden) {
-      els.btnExitFullscreen.classList.add("dimmed");
-    }
-  }, 2400);
+  showToast("全画面モード（画面中央タップでメニュー表示）");
 
   if (getActiveTab()) {
     requestAnimationFrame(() => readerController.render());
@@ -1863,15 +1923,12 @@ async function enterFullscreen() {
 
 async function exitFullscreen({ skipNativeExit = false, rerender = true } = {}) {
   if (!state.fullscreenMode) return;
-  clearTimeout(fsDimTimer);
 
   state.fullscreenMode = false;
   state.chromeHidden = false;
   els.readerShell.classList.remove("fullscreen-mode", "chrome-hidden");
-  els.btnReaderFullscreen.classList.remove("active");
+  els.btnReaderFullscreen.classList.remove("fs-exit-active");
   els.btnReaderFullscreen.innerHTML = ICONS.expand;
-  els.btnExitFullscreen.classList.add("hidden");
-  els.btnExitFullscreen.classList.remove("dimmed");
 
   if (!skipNativeExit) {
     try {
@@ -2654,12 +2711,9 @@ function setupReaderInteractions() {
       return;
     }
 
-    // Center tap toggles chrome visibility (in fullscreen, temporarily shows exit pill / chrome)
+    // Center tap toggles chrome visibility (shows toolbar with Fullscreen Exit button when needed)
     state.chromeHidden = !state.chromeHidden;
     els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
-    if (state.fullscreenMode) {
-      els.btnExitFullscreen.classList.toggle("dimmed", state.chromeHidden);
-    }
   });
 
   // Floating side arrows
@@ -2747,7 +2801,6 @@ function hydrateStaticIcons() {
   els.btnReaderBookmark.innerHTML = ICONS.bookmark;
   els.btnReaderSecurity.innerHTML = ICONS.shieldLock;
   els.btnReaderFullscreen.innerHTML = ICONS.expand;
-  els.btnExitFullscreen.innerHTML = `${ICONS.compress}<span>全画面を終了</span>`;
   els.btnReaderExport.innerHTML = ICONS.share;
   els.btnNavLeft.innerHTML = ICONS.chevronLeft;
   els.btnNavRight.innerHTML = ICONS.chevronRight;
@@ -2878,10 +2931,6 @@ function bindEvents() {
   els.readerLockChip.addEventListener("click", openCurrentSecurity);
 
   els.btnReaderFullscreen.addEventListener("click", () => toggleFullscreen());
-  els.btnExitFullscreen.addEventListener("click", (e) => {
-    e.stopPropagation();
-    exitFullscreen();
-  });
 
   const onNativeFullscreenChange = () => {
     const isNativeFs = Boolean(
