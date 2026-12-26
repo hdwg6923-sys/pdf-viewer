@@ -26,7 +26,7 @@ import { ICONS } from "./icons.js";
 /* ==========================================================================
    GLOBAL STATE
    ========================================================================== */
-const APP_VERSION = "1.8.2";
+const APP_VERSION = "1.8.3";
 const PREFS_KEY = "ipad_pdf_viewer_prefs_v1";
 const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 let pendingImportSeries = null;
@@ -3104,6 +3104,9 @@ function setupReaderInteractions() {
       state.chromeHidden = !state.chromeHidden;
       els.readerShell.classList.toggle("chrome-hidden", state.chromeHidden);
       syncTopEdgeColor();
+      if (!state.fullscreenMode && getActiveTab()) {
+        requestAnimationFrame(() => readerController.render({ preserveScroll: true }));
+      }
     }, 240);
   });
 

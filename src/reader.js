@@ -221,11 +221,18 @@ export class PdfReaderController {
 
   computeScale(pageWidth, pageHeight, isSpreadPair) {
     const isFullscreen = this.viewportEl.closest(".fullscreen-mode") !== null;
-    const padX = isFullscreen ? 8 : 36;
-    const padY = isFullscreen ? 8 : 120;
+    const isChromeHidden = this.viewportEl.closest(".chrome-hidden") !== null;
+    const cs = getComputedStyle(this.viewportEl);
+    const padX = isFullscreen || isChromeHidden
+      ? 0
+      : (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const padY = isFullscreen || isChromeHidden
+      ? 0
+      : (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
     const availW = Math.max(240, this.viewportEl.clientWidth - padX);
     const availH = Math.max(240, this.viewportEl.clientHeight - padY);
-    const targetW = isSpreadPair ? (availW - 8) / 2 : availW;
+    const spreadGap = isFullscreen ? 0 : 6;
+    const targetW = isSpreadPair ? (availW - spreadGap) / 2 : availW;
 
     let baseScale = 1;
     if (this.settings.fitMode === "width") {
@@ -239,7 +246,7 @@ export class PdfReaderController {
     if (this.settings.fitMode !== "custom") {
       baseScale *= this.settings.zoom;
     }
-    return Math.max(0.25, Math.min(baseScale, 4.0));
+    return Math.max(0.25, Math.min(baseScale, 5.0));
   }
 
   clearStageCanvases() {

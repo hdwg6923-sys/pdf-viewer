@@ -1309,12 +1309,24 @@ button:disabled {
 }
 
 .reader-shell.chrome-hidden .reader-viewport {
-  padding-top: calc(16px + var(--safe-top));
-  padding-bottom: calc(16px + var(--safe-bottom));
+  padding: 0;
 }
 
 .reader-shell.fullscreen-mode .reader-viewport {
-  padding: calc(4px + var(--safe-top)) calc(4px + var(--safe-right)) calc(4px + var(--safe-bottom)) calc(4px + var(--safe-left));
+  padding: 0;
+}
+
+.reader-shell.fullscreen-mode .reader-stage {
+  gap: 4px;
+}
+
+.reader-shell.fullscreen-mode .spread-row {
+  gap: 0;
+}
+
+.reader-shell.fullscreen-mode .pdf-page-wrapper {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .icon-btn.fs-exit-active {
